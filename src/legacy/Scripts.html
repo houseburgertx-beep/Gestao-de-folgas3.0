@@ -7971,7 +7971,9 @@
         return toast("Atualize o ponto antes de fazer uma nova marcação.", true);
       const recovery = window.__GESTAO_CLOCK_RECOVERY__;
       const uid = clockOwnerUid_();
-      if (recovery && uid && (await recovery.listClockDrafts(uid)).length) {
+      const hasPendingDrafts = recovery && uid && (await recovery.listClockDrafts(uid)).length > 0;
+      const hasPendingAttempts = !hasPendingDrafts && recovery?.listClockAttempts && uid && (await recovery.listClockAttempts(uid)).length > 0;
+      if (hasPendingDrafts || hasPendingAttempts) {
         await syncOfflinePunches_();
         const remainingDrafts = await recovery.listClockDrafts(uid);
         if (remainingDrafts.length) {
@@ -9141,7 +9143,8 @@
         status.textContent = error.message;
         toast(error.message, true);
       } else if (networkAttempted && localDraft) {
-        if (error?.code === "database/permission-denied" || window.__GESTAO_CLOCK_RECOVERY__.isStaleClockDraft?.(localDraft)) {
+        const terminalStateMismatch = /tela estava desatualizada|etapa já foi registrada|jornada de hoje já foi concluída|vínculo.*mudou/i.test(String(error?.message || ""));
+        if (terminalStateMismatch || error?.code === "database/permission-denied" || window.__GESTAO_CLOCK_RECOVERY__.isStaleClockDraft?.(localDraft)) {
           $("#clockSelfieDiscardDraft")?.classList.remove("hidden");
         }
         if (error?.code === "database/permission-denied") {
