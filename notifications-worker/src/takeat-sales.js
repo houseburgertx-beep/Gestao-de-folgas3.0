@@ -8,6 +8,7 @@ const KNOWN_TAKEAT_RESTAURANTS = {
   eunapolis: "97686",
   teixeira: "94485",
   foodpark: "92142",
+  itamaraju: "142083",
 };
 
 const CHANNEL_LABELS = {
@@ -105,6 +106,7 @@ export function resolveTakeatUnitKey(unitId, unitName = "") {
   }
 
   const combined = `${rawId} ${normalizeText(unitName)}`;
+  if (combined.includes("itamaraju") || combined.includes("itam")) return "itamaraju";
   if (combined.includes("eunap") || combined.includes("eun")) return "eunapolis";
   if (combined.includes("food") || combined.includes("park") || combined.includes("fdp")) {
     return "foodpark";
