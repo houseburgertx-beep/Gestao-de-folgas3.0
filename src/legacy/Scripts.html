@@ -112,6 +112,7 @@
     clockRepair: "corrigirEntradasDuplicadasPonto",
     clockSelfieWarm: "prepareTimeClockSelfieUpload",
     clockPunch: "registerTimeClockPunch",
+    clockDiscardAttempt: "verifyOrDiscardTimeClockAttempt",
     clockManualPunch: "registerTimeClockManualPunch",
     clockAdjustment: "requestTimeClockAdjustment",
     clockDecision: "decideTimeClockAdjustment",
@@ -1086,8 +1087,13 @@
       d.scrollTop = 0;
     });
   }
-  function closeDialog(id) {
+  function closeDialog(id, force) {
     const d = typeof id === "string" ? $("#" + id) : id;
+    const dialogId = typeof id === "string" ? id : (d ? d.id : "");
+    if (dialogId === "clockSelfieDialog" && window.__IS_CONFIRMING_CLOCK_PUNCH__ && !force) {
+      toast("Aguarde a confirmação do ponto ser concluída.");
+      return;
+    }
     if (d) {
       try {
         if (typeof d.close === "function" && d.open) {
@@ -1096,7 +1102,6 @@
       } catch (_) {}
       d.removeAttribute("open");
     }
-    const dialogId = typeof id === "string" ? id : (d ? d.id : "");
     if (dialogId === "clockSelfieDialog") resetClockSelfieCapture_();
     if (dialogId === "privacyPolicyDialog") {
       window.__PRIVACY_POLICY_POPUP_DISMISSED__ = true;
@@ -1313,7 +1318,17 @@
     if ($("#clockSelfieContingency")) $("#clockSelfieContingency").onclick = activateClockSelfieContingency_;
     if ($("#clockSelfieFile")) $("#clockSelfieFile").onchange = loadNativeClockSelfie_;
     if ($("#clockSelfieRetake")) $("#clockSelfieRetake").onclick = startClockSelfieCamera_;
-    if ($("#clockSelfieDialog")) $("#clockSelfieDialog").addEventListener("close", resetClockSelfieCapture_);
+    if ($("#clockGpsRefreshBtn")) $("#clockGpsRefreshBtn").onclick = refreshClockGpsManually_;
+    if ($("#clockSelfieDiscardDraft")) $("#clockSelfieDiscardDraft").onclick = discardStuckClockDraft_;
+    if ($("#clockSelfieDialog")) {
+      $("#clockSelfieDialog").addEventListener("cancel", (event) => {
+        if (window.__IS_CONFIRMING_CLOCK_PUNCH__) {
+          event.preventDefault();
+          toast("Aguarde a confirmação do ponto ser concluída.");
+        }
+      });
+      $("#clockSelfieDialog").addEventListener("close", resetClockSelfieCapture_);
+    }
     window.addEventListener("focus", () => {
       if (typeof warmClockLocation_ === "function") warmClockLocation_();
     });
@@ -7176,6 +7191,9 @@
   function renderTimeClock() {
     publishJourney_();
     warmClockLocation_();
+    if (state.currentView === "timeclock" && sessionToken()) {
+      call(FN.clockSelfieWarm).catch(() => {});
+    }
     const d = state.timeClock || {},
       summary = d.summary || {},
       accumulated = state.timeClockBalance || {},
@@ -7804,14 +7822,96 @@
       () => startClockPunch_("SEM_DESCANSO"),
     );
   }
-  async function resumeClockLocationDraft_(draft, uid) {
+  function renderClockGpsBar_(barState, text) {
+    const bar = $("#clockGpsBar"), label = $("#clockGpsLabel");
+    if (bar && barState) bar.dataset.state = barState;
+    if (label && text) label.textContent = text;
+  }
+  async function refreshClockGpsManually_() {
+    const btn = $("#clockGpsRefreshBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Atualizando…";
+    }
+    renderClockGpsBar_("loading", "Atualizando localização do aparelho…");
+    try {
+      window.__GESTAO_CLOCK_LOCATION__?.invalidate?.();
+      CLOCK_POSITION_PROMISE_ = getClockPosition_({ fresh: true });
+      const pos = await CLOCK_POSITION_PROMISE_;
+      updateClockLocationStatus_(pos);
+    } catch (error) {
+      const msg = clockLocationError_(error);
+      renderClockGpsBar_("error", msg);
+      toast(msg, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Atualizar GPS";
+      }
+    }
+  }
+  async function discardStuckClockDraft_() {
+    const uid = clockOwnerUid_();
+    const requestId = CLOCK_PUNCH_REQUEST_ID_;
+    const recovery = window.__GESTAO_CLOCK_RECOVERY__;
+    if (!uid || !requestId || !recovery) return;
+    if (window.__IS_CONFIRMING_CLOCK_PUNCH__) return;
+    const btn = $("#clockSelfieDiscardDraft");
+    const status = $("#clockSelfieStatus");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Verificando no servidor…";
+    }
+    if (status) status.textContent = "Conferindo no servidor se a marcação anterior já foi confirmada…";
+    try {
+      const result = await call(FN.clockDiscardAttempt, sessionToken(), { requestId });
+      if (clockOwnerUid_() !== uid) return;
+      if (result?.recovered && result?.record) {
+        applySavedClockPunch_(result.record);
+        closeDialog("clockSelfieDialog", true);
+        toast("Sua marcação anterior já estava confirmada no servidor e foi atualizada na tela.");
+        refreshClockAfterPunch_();
+        return;
+      }
+      const nextAction = CLOCK_EXPECTED_ACTION_ || String((state.timeClock || {}).nextAction || "");
+      closeDialog("clockSelfieDialog", true);
+      toast("Tentativa antiga descartada com segurança. Tire uma nova foto para bater o ponto.");
+      if (nextAction) await startClockPunch_(nextAction);
+    } catch (error) {
+      const msg = error?.message || "Não foi possível verificar a tentativa anterior. Conecte-se à internet e tente novamente.";
+      if (status) status.textContent = msg;
+      toast(msg, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Descartar tentativa antiga e tirar nova foto";
+      }
+    }
+  }
+  async function resumeClockLocationDraft_(draft, uid, opts = {}) {
     if (clockOwnerUid_() !== uid) return;
     openDialog("clockSelfieDialog");
     resetClockSelfieCapture_(true);
     CLOCK_PUNCH_REQUEST_ID_ = draft.requestId;
     CLOCK_EXPECTED_ACTION_ = draft.payload.expectedAction;
-    const dialog = $("#clockSelfieDialog"), status = $("#clockSelfieStatus");
+    const dialog = $("#clockSelfieDialog"),
+      status = $("#clockSelfieStatus"),
+      discardBtn = $("#clockSelfieDiscardDraft"),
+      confirmBtn = $("#clockSelfieConfirm"),
+      recovery = window.__GESTAO_CLOCK_RECOVERY__;
     status.textContent = "Recuperando sua selfie preservada…";
+    // Aquece GPS e serviço do Drive imediatamente ao retomar a tentativa preservada
+    const cachedPos = window.__GESTAO_CLOCK_LOCATION__?.peek?.();
+    if (cachedPos) {
+      updateClockLocationStatus_(cachedPos);
+    } else {
+      renderClockGpsBar_("loading", "Obtendo localização atualizada…");
+    }
+    CLOCK_POSITION_PROMISE_ = getClockPosition_();
+    CLOCK_POSITION_PROMISE_.catch((err) => {
+      renderClockGpsBar_("error", clockLocationError_(err));
+    });
+    call(FN.clockSelfieWarm).catch(() => {});
     let timer;
     try {
       const image = await new Promise((resolve,reject) => {
@@ -7825,8 +7925,21 @@
       if (clockOwnerUid_() !== uid || !dialog.open || CLOCK_PUNCH_REQUEST_ID_ !== draft.requestId) return;
       CLOCK_SELFIE_DATA_ = draft.payload.selfieDataUrl;
       $("#clockSelfieRetake")?.classList.add("hidden");
-      status.textContent = `Selfie e horário de ${new Date(draft.capturedAt).toLocaleString("pt-BR")} preservados. Confirme para atualizar a localização e reenviar esta tentativa.`;
-    } catch(error) { status.textContent=error.message;toast(error.message,true); }
+      const capturedText = new Date(draft.capturedAt).toLocaleString("pt-BR");
+      const stale = Boolean(recovery?.isStaleClockDraft?.(draft));
+      const hasBlockingErr = Boolean(draft.lastError || opts.pendingConfirmation || stale);
+      if (discardBtn) discardBtn.classList.toggle("hidden", !hasBlockingErr);
+      if (confirmBtn) {
+        confirmBtn.textContent = opts.pendingConfirmation ? "Reenviar ponto" : "Confirmar ponto";
+      }
+      status.textContent = opts.pendingConfirmation
+        ? `Selfie e horário de ${capturedText} preservados.${draft.lastError ? " Motivo anterior: " + draft.lastError : ""} Toque em Reenviar ponto para confirmar no servidor.`
+        : `Selfie e horário de ${capturedText} preservados. Confirme para atualizar a localização e concluir esta marcação.`;
+    } catch(error) {
+      if (discardBtn) discardBtn.classList.remove("hidden");
+      status.textContent=error.message;
+      toast(error.message,true);
+    }
     finally { clearTimeout(timer); }
   }
   async function startClockPunch_(expectedAction) {
@@ -7863,7 +7976,7 @@
         const remainingDrafts = await recovery.listClockDrafts(uid);
         if (remainingDrafts.length) {
           if (remainingDrafts[0].requiresLocationRefresh) return await resumeClockLocationDraft_(remainingDrafts[0], uid);
-          return toast("Existe uma marcação sem confirmação. A foto e o horário foram preservados; tente sincronizar antes da próxima marcação.", true);
+          return await resumeClockLocationDraft_(remainingDrafts[0], uid, { pendingConfirmation: true });
         }
         await loadTimeClockQuick_();
         expectedAction = String((state.timeClock || {}).nextAction || "");
@@ -7876,13 +7989,17 @@
           `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
       }
       const status = $("#clockSelfieStatus");
-      if (status) {
-        status.textContent = CLOCK_CACHED_POSITION_ && Date.now() - CLOCK_CACHED_AT_ < 180000
-          ? "Localização recebida. Centralize o rosto e capture a selfie."
-          : "Obtendo localização do aparelho…";
+      const validCachedPos = window.__GESTAO_CLOCK_LOCATION__?.peek?.();
+      if (validCachedPos) {
+        updateClockLocationStatus_(validCachedPos);
+      } else {
+        renderClockGpsBar_("loading", "Obtendo localização do aparelho…");
+        if (status) status.textContent = "Obtendo localização do aparelho…";
       }
       CLOCK_POSITION_PROMISE_ = getClockPosition_();
-      CLOCK_POSITION_PROMISE_.catch(() => {});
+      CLOCK_POSITION_PROMISE_.catch((err) => {
+        renderClockGpsBar_("error", clockLocationError_(err));
+      });
       call(FN.clockSelfieWarm).catch(() => {});
       openDialog("clockSelfieDialog");
       await startClockSelfieCamera_();
@@ -7929,12 +8046,16 @@
     placeholder?.classList.remove("hidden");
     retake?.classList.add("hidden");
     $("#clockSelfieConfirmRow")?.classList.add("hidden");
+    $("#clockSelfieDiscardDraft")?.classList.add("hidden");
     capture?.classList.remove("hidden");
     nativeCapture?.classList.add("hidden");
     contingency?.classList.add("hidden");
     if (fileInput) fileInput.value = "";
     if (capture) capture.disabled = true;
-    if (confirm) confirm.disabled = true;
+    if (confirm) {
+      confirm.disabled = true;
+      confirm.textContent = "Confirmar ponto";
+    }
   }
   async function startClockSelfieCamera_() {
     resetClockSelfieCapture_(true);
@@ -8185,6 +8306,11 @@
   function updateClockLocationStatus_(pos) {
     if (!pos?.coords) return;
     const acc = Math.round(pos.coords.accuracy || 0);
+    if (acc > 350) {
+      renderClockGpsBar_("warn", `Sinal impreciso (±${acc}m) · Ative o Wi-Fi ou aproxime-se de área aberta`);
+    } else {
+      renderClockGpsBar_("ready", acc ? `Localização pronta (±${acc}m)` : "Localização pronta");
+    }
     const status = $("#clockSelfieStatus");
     if (status && !CLOCK_SELFIE_DATA_) {
       status.textContent = acc
@@ -8255,11 +8381,14 @@
   const OFFLINE_PUNCH_KEY_ = "gf_offline_clock_queue";
   const clockOwnerUid_ = () => window.__GESTAO_FIREBASE__?.runtime?.auth?.currentUser?.uid || "";
   let isSyncingOfflinePunches_ = false;
+  let syncOfflinePunchesPromise_ = null;
   async function syncOfflinePunches_() {
+    if (syncOfflinePunchesPromise_) return syncOfflinePunchesPromise_;
     const recovery = window.__GESTAO_CLOCK_RECOVERY__;
     const uid = clockOwnerUid_();
     if (!recovery || !uid || isSyncingOfflinePunches_ || !navigator.onLine || !sessionToken()) return;
     isSyncingOfflinePunches_ = true;
+    syncOfflinePunchesPromise_ = (async () => {
     try {
       // Migra a fila antiga somente quando o funcionário confere. Nunca envia
       // uma selfie de outra conta que utilizou o mesmo aparelho.
@@ -8294,6 +8423,7 @@
             await recovery.markClockDraftLocationIssue(uid, draft.requestId).catch(() => {});
             window.__GESTAO_CLOCK_LOCATION__?.invalidate?.();
           }
+          await recovery.recordClockDraftError?.(uid, draft.requestId, error).catch(() => {});
           console.warn("[ponto] Marcação preservada para nova tentativa:", error.message);
           break;
         }
@@ -8302,12 +8432,18 @@
         const resumed = await call("retryPendingTimeClockPunches");
         for (const item of arr(resumed)) {
           if (item.saved && clockOwnerUid_() === uid) { applySavedClockPunch_(item.saved); count++; }
+          else if (item.error) console.warn("[ponto] Tentativa pendente ainda sem confirmação:", item.error);
         }
       }
       if (count) { toast(`${count} marcação(ões) sincronizada(s).`); refreshClockAfterPunch_(); }
     } catch (error) {
       console.warn("[ponto] Recuperação local:", error.message);
-    } finally { isSyncingOfflinePunches_ = false; }
+    } finally {
+      isSyncingOfflinePunches_ = false;
+      syncOfflinePunchesPromise_ = null;
+    }
+    })();
+    return syncOfflinePunchesPromise_;
   }
   window.addEventListener("online", syncOfflinePunches_);
   document.addEventListener("visibilitychange", () => {
@@ -8888,7 +9024,8 @@
       return toast("Capture a selfie antes de confirmar o ponto.", true);
     window.__IS_CONFIRMING_CLOCK_PUNCH__ = true;
     const confirm = $("#clockSelfieConfirm"),
-      status = $("#clockSelfieStatus");
+      status = $("#clockSelfieStatus"),
+      requestId = CLOCK_PUNCH_REQUEST_ID_;
     confirm.disabled = true;
     confirm.textContent = "Registrando…";
     status.textContent = "Registrando o ponto com selfie e localização…";
@@ -8900,28 +9037,43 @@
     let networkAttempted = false;
     try {
       localDraft = (await window.__GESTAO_CLOCK_RECOVERY__.listClockDrafts(uid))
-        .find((draft) => draft.requestId === CLOCK_PUNCH_REQUEST_ID_);
+        .find((draft) => draft.requestId === requestId);
       if (!localDraft) {
         const capturedAt = new Date().toISOString();
         localDraft = await window.__GESTAO_CLOCK_RECOVERY__.saveClockDraft(uid, {
-          requestId: CLOCK_PUNCH_REQUEST_ID_, capturedAt,
-          payload: { selfieDataUrl: CLOCK_SELFIE_DATA_, expectedAction: CLOCK_EXPECTED_ACTION_, requestId: CLOCK_PUNCH_REQUEST_ID_, capturedAt },
+          requestId, capturedAt,
+          payload: { selfieDataUrl: CLOCK_SELFIE_DATA_, expectedAction: CLOCK_EXPECTED_ACTION_, requestId, capturedAt },
         });
         $("#clockSelfieRetake")?.classList.add("hidden");
       }
       if (clockOwnerUid_() !== uid) return;
       if (localDraft.requiresLocationRefresh) {
-        status.textContent = "Selfie e horário preservados. Obtendo uma localização válida…";
-        const position = await getClockPosition_({fresh:Number.isFinite(localDraft.payload.latitude)});
+        status.textContent = "Selfie e horário preservados. Validando sua localização…";
+        const needsFresh = Number.isFinite(localDraft.payload.latitude);
+        const position = await getClockPosition_({ fresh: needsFresh });
         if (clockOwnerUid_() !== uid) return;
-        localDraft = await window.__GESTAO_CLOCK_RECOVERY__.refreshClockDraftLocation(uid, CLOCK_PUNCH_REQUEST_ID_, position);
+        try {
+          localDraft = await window.__GESTAO_CLOCK_RECOVERY__.refreshClockDraftLocation(uid, requestId, position);
+        } catch (refreshError) {
+          // Se a leitura em cache venceu exatamente na transição de janela, renova automaticamente uma vez.
+          if (!needsFresh && /localização não é válida/i.test(String(refreshError?.message || ""))) {
+            window.__GESTAO_CLOCK_LOCATION__?.invalidate?.();
+            const renewedPosition = await getClockPosition_({ fresh: true });
+            if (clockOwnerUid_() !== uid) return;
+            localDraft = await window.__GESTAO_CLOCK_RECOVERY__.refreshClockDraftLocation(uid, requestId, renewedPosition);
+          } else {
+            throw refreshError;
+          }
+        }
       }
+      status.textContent = "Localização validada. Enviando selfie ao Drive e confirmando no servidor…";
       networkAttempted = true;
       const saved = await call(FN.clockPunch, sessionToken(), localDraft.payload);
       await window.__GESTAO_CLOCK_RECOVERY__.removeClockDraft(uid, localDraft.originalRequestId || localDraft.requestId.replace(/^draft:/, "")).catch(() => {});
       if (clockOwnerUid_() !== uid) return;
       applySavedClockPunch_(saved);
       confirmed = true;
+      window.__IS_CONFIRMING_CLOCK_PUNCH__ = false;
       closeDialog("clockSelfieDialog");
       try {
         localStorage.setItem("house_employee_punched", "true");
@@ -8942,20 +9094,33 @@
       });
       refreshClockAfterPunch_();
     } catch (error) {
+      if (localDraft) {
+        await window.__GESTAO_CLOCK_RECOVERY__.recordClockDraftError?.(uid, requestId, error).catch(() => {});
+      }
       const refreshableLocation = error?.geoValidated === false && ["clock/location-invalid", "clock/location-imprecise", "clock/location-outside"].includes(error.code);
       if (refreshableLocation && localDraft) {
-        await window.__GESTAO_CLOCK_RECOVERY__.markClockDraftLocationIssue(uid, CLOCK_PUNCH_REQUEST_ID_).catch(() => {});
+        await window.__GESTAO_CLOCK_RECOVERY__.markClockDraftLocationIssue(uid, requestId).catch(() => {});
         window.__GESTAO_CLOCK_LOCATION__?.invalidate?.();
+        if (typeof renderClockGpsBar_ === "function") renderClockGpsBar_("error", error.message);
         status.textContent = `${error.message} Sua selfie foi preservada. Toque em Confirmar ponto para atualizar o GPS.`;
         toast(status.textContent, true);
       } else if (error?.geoValidated === false) {
+        if (typeof renderClockGpsBar_ === "function") renderClockGpsBar_("error", error.message);
         status.textContent = error.message;
         toast(error.message, true);
       } else if (networkAttempted && localDraft) {
-        status.textContent = "O servidor ainda não confirmou a marcação. A foto foi preservada neste aparelho.";
+        if (error?.code === "database/permission-denied" || window.__GESTAO_CLOCK_RECOVERY__.isStaleClockDraft?.(localDraft)) {
+          $("#clockSelfieDiscardDraft")?.classList.remove("hidden");
+        }
+        if (error?.code === "database/permission-denied") {
+          await window.__GESTAO_CLOCK_RECOVERY__.markClockDraftLocationIssue(uid, requestId).catch(() => {});
+          window.__GESTAO_CLOCK_LOCATION__?.invalidate?.();
+        }
+        status.textContent = `${error?.message || "O servidor ainda não confirmou a marcação."} A foto foi preservada neste aparelho. Toque em Confirmar ponto para tentar novamente.`;
         toast(`${error?.message || "O envio não foi confirmado."} Foto e horário preservados para recuperação.`, true);
       } else {
         const message = error?.code ? clockLocationError_(error) : error?.message || "Não foi possível registrar o ponto.";
+        if (typeof renderClockGpsBar_ === "function") renderClockGpsBar_("error", message);
         status.textContent = localDraft ? `${message} Sua selfie e o horário foram preservados. Toque em Confirmar ponto para tentar novamente.` : message;
         toast(status.textContent, true);
       }

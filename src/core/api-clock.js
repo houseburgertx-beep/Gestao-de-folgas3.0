@@ -22,7 +22,7 @@ import {
   success,
 } from "./api-base.js";
 import { SELFIE_DRIVE_UPLOAD_ENDPOINT } from "../selfie-drive-config.js";
-import { clockAttemptStore, completeClockAttempt, validateClockSelfie, withClockPunchLock } from "./clock-punch-recovery.js";
+import { clockAttemptStore, completeClockAttempt, discardClockDraft, validateClockSelfie, withClockPunchLock } from "./clock-punch-recovery.js";
 import { assertClockRequestActive, withClockDeadline } from "./clock-request.js";
 import { checkClockGeofence, chooseClockStoreLocation, clockLocationError, coordinateNumber, validStoreCoordinates } from "./clock-geofence.js";
 
@@ -152,6 +152,68 @@ export const uploadClockSelfieToDrive = async ({ selfieDataUrl, requestId, day, 
   };
 };
 
+function assertClockRecordRuleReady(record, profile, loc) {
+  const adminProfile = isAdmin(profile);
+  const requestId = String(record?.RequestID || "").trim();
+  assert(
+    requestId && requestId === String(record?.RegistroPontoID || "").trim(),
+    "Identificador da marcação inválido. Atualize a tela e tente novamente.",
+  );
+  assert(
+    record?.Status === "Válido" &&
+      record?.SelfieStorage === "Google Drive" &&
+      clockTypes.includes(record?.TipoMarcacao),
+    "Os dados da marcação estão incompletos. Atualize o ponto e tente novamente.",
+  );
+  assert(
+    /^\d{4}-\d{2}-\d{2}$/.test(String(record?.Data || "")) &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(String(record?.DataHora || "")),
+    "Data ou horário da marcação em formato inválido. Atualize a página e tente novamente.",
+  );
+  if (!adminProfile) {
+    assert(
+      record.FuncionarioID === profile.FuncionarioID && record.LojaID === profile.LojaID,
+      "O vínculo do funcionário ou da loja no acesso difere do cadastro. Entre novamente ou peça à gerência para conferir seu perfil.",
+    );
+  }
+  const lat = record?.Latitude;
+  const lng = record?.Longitude;
+  const acc = record?.PrecisaoMetros;
+  if (
+    typeof lat !== "number" || !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+    typeof lng !== "number" || !Number.isFinite(lng) || lng < -180 || lng > 180 ||
+    typeof acc !== "number" || !Number.isFinite(acc) || acc < 0
+  ) {
+    throw clockLocationError("clock/location-invalid", "Coordenadas inválidas para gravação no servidor. Atualize o GPS e tente novamente.");
+  }
+  // Espelha exatamente database.rules.json antes de enviar qualquer foto ao Google Drive:
+  // evita foto órfã no Drive quando a precisão > 350m depende de campos estritamente numéricos no RTDB.
+  if (acc > 350 && !adminProfile) {
+    const isCoarse = acc <= 5000 && record?.LocalizacaoValidacao === "coarse-contained";
+    const locNumeric =
+      loc &&
+      typeof loc.Latitude === "number" && Number.isFinite(loc.Latitude) &&
+      typeof loc.Longitude === "number" && Number.isFinite(loc.Longitude) &&
+      typeof loc.RaioMetros === "number" && Number.isFinite(loc.RaioMetros) &&
+      loc.RaioMetros >= acc;
+    const originValid =
+      (record?.LocalizacaoOrigem === "LocaisPonto" &&
+        typeof record?.LocalPontoID === "string" &&
+        record.LocalPontoID.length > 0 &&
+        loc?.Ativo === true &&
+        loc?.LojaID === record.LojaID) ||
+      (record?.LocalizacaoOrigem === "Lojas" &&
+        loc?.Ativo !== false &&
+        loc?.LojaID === record.LojaID);
+    if (!isCoarse || !locNumeric || !originValid) {
+      throw clockLocationError(
+        "clock/location-imprecise",
+        `Sinal de localização muito impreciso (±${Math.ceil(acc)} m) para confirmação segura. Ative o Wi-Fi ou aproxime-se de uma área aberta e tente novamente.`,
+      );
+    }
+  }
+}
+
 async function persistClockAttempt(ownerUid, attempt) {
   assertClockUser(ownerUid);
   // Preserve the validated capture before the first server read. A network loss
@@ -190,8 +252,23 @@ async function persistClockAttempt(ownerUid, attempt) {
       } catch (error) {
         const confirmed = await runtime.getByIdFromServer("RegistrosPonto", pending.requestId).catch(() => null);
         assertClockUser(ownerUid);
-        if (!matches(confirmed)) throw error;
-        return confirmed;
+        if (matches(confirmed)) return confirmed;
+        // Se a falha no PUT foi transitória (oscilação de 4G, timeout ou ETag vencido após upload no Drive)
+        // e o registro ainda não existe no servidor, tenta uma confirmação adicional com ETag novo.
+        const isTransient =
+          error?.code !== "database/permission-denied" &&
+          !/conta conectada mudou|outro registro|Identificação/i.test(String(error?.message || ""));
+        if (confirmed === null && isTransient) {
+          try {
+            return await runtime.createClockRecord(record, { ownerUid });
+          } catch (retryError) {
+            const retryConfirmed = await runtime.getByIdFromServer("RegistrosPonto", pending.requestId).catch(() => null);
+            assertClockUser(ownerUid);
+            if (matches(retryConfirmed)) return retryConfirmed;
+            throw retryError;
+          }
+        }
+        throw error;
       }
     },
   });
@@ -1559,11 +1636,38 @@ export function createClockHandlers() {
             const saved = await persistClockAttempt(uid, attempt);
             results.push({ requestId: attempt.requestId, saved });
           } catch (error) {
-            results.push({ requestId: attempt.requestId, error: error.message });
+            results.push({ requestId: attempt.requestId, error: error.message, code: error.code || "" });
             break; // Preserve order; an exit must not overtake an unconfirmed entry.
           }
         }
         return success(results, "Recuperação do ponto concluída.");
+      });
+    },
+
+    async verifyOrDiscardTimeClockAttempt(args) {
+      const profile = await runtime.requireProfile();
+      const ownerUid = runtime.auth?.currentUser?.uid || profile.UsuarioID;
+      assert(ownerUid, "Sua sessão expirou. Entre novamente.");
+      const values = dropClientToken(args);
+      const payload = values[0] || {};
+      const requestId = String(payload.requestId || "").replace(/^draft:/, "").trim();
+      assert(/^[A-Za-z0-9-]{16,100}$/.test(requestId), "Identificador da tentativa inválido.");
+      return withClockPunchLock(ownerUid, async () => {
+        assertClockUser(ownerUid);
+        const existing = await runtime.getByIdFromServer("RegistrosPonto", requestId);
+        assertClockUser(ownerUid);
+        if (existing !== null) {
+          assert(
+            existing?.RequestID === requestId &&
+              String(existing.FuncionarioID) === String(profile.FuncionarioID),
+            "O servidor retornou um registro divergente para este identificador.",
+          );
+          await discardClockDraft(ownerUid, requestId);
+          runtime.invalidateTableCache?.("RegistrosPonto");
+          return success({ recovered: true, discarded: false, record: existing }, "Marcação já estava confirmada no servidor.");
+        }
+        await discardClockDraft(ownerUid, requestId);
+        return success({ recovered: false, discarded: true, record: null }, "Tentativa antiga descartada com segurança.");
       });
     },
 
@@ -1603,7 +1707,63 @@ export function createClockHandlers() {
         if (previousAttempt) {
           assert(previousAttempt.employeeId === empId && String(previousAttempt.record.LojaID) === String(employee.LojaID),
             "O vínculo do funcionário mudou. Solicite a conferência da tentativa ao gestor.");
-          const saved = await persistClockAttempt(ownerUid, previousAttempt);
+          const normalizedAttempt = {
+            ...previousAttempt,
+            record: {
+              ...previousAttempt.record,
+              FuncionarioID: profile.FuncionarioID,
+              LojaID: profile.LojaID,
+              ...(Number.isFinite(Date.parse(previousAttempt.record?.DataHora || ""))
+                ? { DataHora: new Date(previousAttempt.record.DataHora).toISOString() }
+                : {}),
+            },
+          };
+          // Se uma tentativa anterior falhou por rejeição de regra RTDB e o usuário forneceu
+          // uma nova leitura de GPS válida, revalida e atualiza as coordenadas reutilizando a foto já enviada.
+          const hasFreshCoords =
+            Number.isFinite(coordinateNumber(payload.latitude)) &&
+            Number.isFinite(coordinateNumber(payload.longitude)) &&
+            Number.isFinite(coordinateNumber(payload.accuracy));
+          if (previousAttempt.lastErrorCode === "database/permission-denied" && hasFreshCoords) {
+            const refreshedLoc = await resolveClockStoreLocation(employee, profile, locations);
+            let refreshedGeo;
+            try { refreshedGeo = checkClockGeofence(payload, refreshedLoc); }
+            catch (error) {
+              error.capturedAt = captureDate.toISOString();
+              error.locationTimestamp = payload.locationTimestamp;
+              throw error;
+            }
+            const locTs = Number(payload.locationTimestamp);
+            const hasLocTs = Number.isFinite(locTs) && locTs > 0 && Number.isFinite(new Date(locTs).getTime());
+            normalizedAttempt.record = {
+              ...normalizedAttempt.record,
+              Latitude: refreshedGeo.latitude,
+              Longitude: refreshedGeo.longitude,
+              PrecisaoMetros: refreshedGeo.accuracy,
+              DistanciaLojaMetros: refreshedGeo.distance,
+              DentroRaio: true,
+              LocalPontoID: refreshedLoc.LocalPontoID || "",
+              LocalizacaoOrigem: refreshedLoc.LocalizacaoOrigem,
+              RaioValidadoMetros: refreshedGeo.radius,
+              LocalizacaoValidacao: refreshedGeo.mode,
+              ...(hasLocTs ? {
+                LocalizacaoDataHora: new Date(locTs).toISOString(),
+                LocalizacaoPosteriorCaptura: locTs > captureDate.getTime() + 5000,
+              } : {}),
+            };
+            assertClockRecordRuleReady(normalizedAttempt.record, profile, refreshedLoc);
+            delete normalizedAttempt.lastError;
+            delete normalizedAttempt.lastErrorCode;
+            delete normalizedAttempt.lastErrorAt;
+            await clockAttemptStore.put(ownerUid, normalizedAttempt);
+          } else if (
+            normalizedAttempt.record.FuncionarioID !== previousAttempt.record.FuncionarioID ||
+            normalizedAttempt.record.LojaID !== previousAttempt.record.LojaID ||
+            normalizedAttempt.record.DataHora !== previousAttempt.record.DataHora
+          ) {
+            await clockAttemptStore.put(ownerUid, normalizedAttempt);
+          }
+          const saved = await persistClockAttempt(ownerUid, normalizedAttempt);
           return success({ ...saved, ProximaMarcacao: nextClockActionAfterSave(allRecords, schedules, empId, saved) },
             `Ponto recuperado: ${saved.TipoMarcacao}.`);
         }
@@ -1721,10 +1881,10 @@ export function createClockHandlers() {
         );
         const record = {
           RegistroPontoID: requestId,
-          FuncionarioID: employee.FuncionarioID,
+          FuncionarioID: profile.FuncionarioID,
           NomeFuncionario: employee.Nome,
           EmailFuncionario: employee.Email,
-          LojaID: employee.LojaID,
+          LojaID: profile.LojaID,
           NomeLoja: employee.NomeLoja,
           Data: day,
           TipoMarcacao: type,
@@ -1759,6 +1919,7 @@ export function createClockHandlers() {
           CriadoPor: profile.Email,
           RequestID: requestId,
         };
+        assertClockRecordRuleReady(record, profile, loc);
         const attempt = {
           requestId,
           employeeId: empId,

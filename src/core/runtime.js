@@ -1678,19 +1678,30 @@ export class FirebaseRuntime {
     }, 15000);
     try {
       const operation = async () => {
+        const executeWithToken = async (authToken) => {
+          if (controller.signal.aborted) { const failure = new Error("O servidor do ponto demorou para confirmar. A tentativa permanece neste aparelho para recuperação."); failure.code = "database/confirmation-timeout"; throw failure; }
+          if (this.auth?.currentUser?.uid !== user.uid) throw new Error("A conta conectada mudou. Entre novamente.");
+          const storageKey = pathKey(id);
+          const root = this.root.split("/").map(encodeURIComponent).join("/");
+          const url = new URL(`${String(this.config.databaseURL || "").replace(/\/+$/, "")}/${root}/tables/${encodeURIComponent(table)}/${encodeURIComponent(storageKey)}.json`);
+          url.searchParams.set("auth", authToken);
+          return fetch(url.href, {
+            method: options.method || "GET", cache: "no-store", credentials: "omit",
+            headers: { "X-Firebase-ETag": "true", ...options.headers },
+            ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+            signal: controller.signal,
+          });
+        };
         const token = await user.getIdToken();
-        if (controller.signal.aborted) { const failure = new Error("O servidor do ponto demorou para confirmar. A tentativa permanece neste aparelho para recuperação."); failure.code = "database/confirmation-timeout"; throw failure; }
-        if (this.auth?.currentUser?.uid !== user.uid) throw new Error("A conta conectada mudou. Entre novamente.");
-        const storageKey = pathKey(id);
-        const root = this.root.split("/").map(encodeURIComponent).join("/");
-        const url = new URL(`${String(this.config.databaseURL || "").replace(/\/+$/, "")}/${root}/tables/${encodeURIComponent(table)}/${encodeURIComponent(storageKey)}.json`);
-        url.searchParams.set("auth", token);
-        const response = await fetch(url.href, {
-          method: options.method || "GET", cache: "no-store", credentials: "omit",
-          headers: { "X-Firebase-ETag": "true", ...options.headers },
-          ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-          signal: controller.signal,
-        });
+        let response = await executeWithToken(token);
+        // Se o token JWT expirou entre o upload da selfie ao Drive e a gravação no RTDB,
+        // força renovação uma única vez antes de falhar com 401.
+        if (response.status === 401 && !controller.signal.aborted && this.auth?.currentUser?.uid === user.uid) {
+          const refreshedToken = await user.getIdToken(true).catch(() => "");
+          if (refreshedToken && refreshedToken !== token && !controller.signal.aborted && this.auth?.currentUser?.uid === user.uid) {
+            response = await executeWithToken(refreshedToken);
+          }
+        }
         let data;
         try { data = await response.json(); } catch (_) {
           const failure = new Error("O servidor do ponto não retornou uma confirmação válida.");

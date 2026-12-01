@@ -5908,6 +5908,95 @@ button, a, input, select, textarea, .btn, .j-card button {
   letter-spacing: 0.02em !important;
 }
 
+#clockSelfieDialog .clock-gps-bar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 7px 10px 7px 12px !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--surface-2, #f8fafc) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--text) !important;
+  font-variant-numeric: tabular-nums !important;
+  flex-shrink: 0 !important;
+}
+
+#clockSelfieDialog .clock-gps-dot {
+  width: 8px !important;
+  height: 8px !important;
+  border-radius: 999px !important;
+  background: #94a3b8 !important;
+  flex-shrink: 0 !important;
+}
+
+#clockSelfieDialog .clock-gps-bar[data-state="ready"] {
+  border-color: rgba(5, 150, 105, 0.28) !important;
+  background: rgba(5, 150, 105, 0.08) !important;
+}
+
+#clockSelfieDialog .clock-gps-bar[data-state="ready"] .clock-gps-dot {
+  background: #059669 !important;
+}
+
+#clockSelfieDialog .clock-gps-bar[data-state="warn"] {
+  border-color: rgba(217, 119, 6, 0.35) !important;
+  background: rgba(217, 119, 6, 0.09) !important;
+}
+
+#clockSelfieDialog .clock-gps-bar[data-state="warn"] .clock-gps-dot {
+  background: #d97706 !important;
+}
+
+#clockSelfieDialog .clock-gps-bar[data-state="error"] {
+  border-color: rgba(220, 38, 38, 0.32) !important;
+  background: rgba(220, 38, 38, 0.08) !important;
+}
+
+#clockSelfieDialog .clock-gps-bar[data-state="error"] .clock-gps-dot {
+  background: #dc2626 !important;
+}
+
+#clockSelfieDialog .clock-gps-label {
+  flex: 1 !important;
+  min-width: 0 !important;
+  line-height: 1.3 !important;
+  text-align: left !important;
+}
+
+#clockSelfieDialog .clock-gps-refresh-btn {
+  border: 1px solid var(--line) !important;
+  background: var(--surface, #ffffff) !important;
+  color: var(--text) !important;
+  border-radius: 9px !important;
+  padding: 4px 9px !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+}
+
+#clockSelfieDialog .clock-gps-refresh-btn:disabled {
+  opacity: 0.5 !important;
+  cursor: default !important;
+}
+
+#clockSelfieDiscardDraft {
+  min-height: 40px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #b91c1c !important;
+  background: transparent !important;
+  border: 1px solid rgba(185, 28, 28, 0.25) !important;
+}
+
+[data-theme="dark"] #clockSelfieDiscardDraft {
+  color: #f87171 !important;
+  border-color: rgba(248, 113, 113, 0.3) !important;
+}
+
 #clockSelfieDialog .clock-selfie-status {
   margin: 0 !important;
   padding: 8px 14px !important;

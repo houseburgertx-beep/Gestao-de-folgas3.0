@@ -140,24 +140,65 @@ export async function saveClockDraft(uid, draft) {
   });
 }
 
+export const CLOCK_LOCATION_MAX_AGE_MS = 65000;
+export const CLOCK_LOCATION_FUTURE_SKEW_MS = 15000;
+export const CLOCK_DRAFT_STALE_MS = 12 * 60 * 60 * 1000;
+
 export async function listClockDrafts(uid) {
   return (await clockAttemptStore.list(uid)).filter((row) => row.kind === "draft")
     .map((row) => ({ ...row, requestId: row.originalRequestId }));
 }
 
+export async function listClockAttempts(uid) {
+  return (await clockAttemptStore.list(uid)).filter((row) => row.kind !== "draft");
+}
+
 export const removeClockDraft = (uid, requestId) => clockAttemptStore.remove(uid, `draft:${requestId}`);
+
+export async function discardClockDraft(uid, requestId) {
+  if (!uid || !requestId) return;
+  const cleanId = String(requestId).replace(/^draft:/, "");
+  await Promise.all([
+    clockAttemptStore.remove(uid, `draft:${cleanId}`).catch(() => {}),
+    clockAttemptStore.remove(uid, cleanId).catch(() => {}),
+  ]);
+}
+
+export function isStaleClockDraft(draft, nowMs = Date.now(), maxAgeMs = CLOCK_DRAFT_STALE_MS) {
+  const ts = Date.parse(draft?.capturedAt || draft?.createdAt || "");
+  if (!Number.isFinite(ts)) return true;
+  return nowMs - ts > maxAgeMs;
+}
 
 export async function markClockDraftLocationIssue(uid, requestId) {
   const draft = await clockAttemptStore.get(uid, `draft:${requestId}`);
   if (!draft || draft.kind !== "draft") return;
   await clockAttemptStore.put(uid, {...draft, requiresLocationRefresh:true});
 }
+
+export async function recordClockDraftError(uid, requestId, error) {
+  const draft = await clockAttemptStore.get(uid, `draft:${requestId}`);
+  if (!draft || draft.kind !== "draft") return;
+  await clockAttemptStore.put(uid, {
+    ...draft,
+    lastError: String(error?.message || error || ""),
+    lastErrorCode: String(error?.code || ""),
+    lastErrorAt: new Date().toISOString(),
+  });
+}
+
 export async function refreshClockDraftLocation(uid, requestId, position) {
   const draft = await clockAttemptStore.get(uid, `draft:${requestId}`);
   if (!draft || draft.kind !== "draft") throw new Error("Tentativa preservada não encontrada. Capture uma nova selfie.");
   const c = position?.coords;
-  if (!c || !Number.isFinite(c.latitude) || Math.abs(c.latitude)>90 || !Number.isFinite(c.longitude) || Math.abs(c.longitude)>180 || !Number.isFinite(c.accuracy) || c.accuracy<0 || c.accuracy>5000 || !Number.isFinite(position.timestamp) || Date.now()-position.timestamp>30000 || position.timestamp>Date.now()+5000) throw new Error("A nova localização não é válida. Tente atualizar novamente.");
-  const updated = {...draft,requiresLocationRefresh:false,payload:{...draft.payload,latitude:c.latitude,longitude:c.longitude,accuracy:c.accuracy,locationTimestamp:position.timestamp}};
+  if (!c || !Number.isFinite(c.latitude) || Math.abs(c.latitude)>90 || !Number.isFinite(c.longitude) || Math.abs(c.longitude)>180 || !Number.isFinite(c.accuracy) || c.accuracy<0 || c.accuracy>5000 || !Number.isFinite(position.timestamp) || Date.now()-position.timestamp>CLOCK_LOCATION_MAX_AGE_MS || position.timestamp>Date.now()+CLOCK_LOCATION_FUTURE_SKEW_MS) throw new Error("A nova localização não é válida. Tente atualizar novamente.");
+  const updated = {
+    ...draft,
+    requiresLocationRefresh:false,
+    lastError:"",
+    lastErrorCode:"",
+    payload:{...draft.payload,latitude:c.latitude,longitude:c.longitude,accuracy:c.accuracy,locationTimestamp:position.timestamp},
+  };
   await clockAttemptStore.put(uid,updated);
   return updated;
 }
@@ -214,9 +255,17 @@ export async function completeClockAttempt({ uid, attempt, upload, save, store =
     delete current.selfieDataUrl;
     await store.put(uid, current);
   }
-  const saved = await save(current);
-  // A cleanup failure must not turn a confirmed punch into an apparent failure.
-  // Next recovery checks the same request ID against the database before writes.
-  await store.remove(uid, current.requestId).catch(() => {});
-  return saved;
+  try {
+    const saved = await save(current);
+    // A cleanup failure must not turn a confirmed punch into an apparent failure.
+    // Next recovery checks the same request ID against the database before writes.
+    await store.remove(uid, current.requestId).catch(() => {});
+    return saved;
+  } catch (error) {
+    current.lastError = String(error?.message || "");
+    current.lastErrorCode = String(error?.code || "");
+    current.lastErrorAt = new Date().toISOString();
+    await store.put(uid, current).catch(() => {});
+    throw error;
+  }
 }
