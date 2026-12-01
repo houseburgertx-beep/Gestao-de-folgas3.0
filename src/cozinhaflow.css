@@ -5711,14 +5711,14 @@ button, a, input, select, textarea, .btn, .j-card button {
   max-width: 420px !important;
   width: min(420px, calc(100vw - 20px)) !important;
   height: auto !important;
-  min-height: min(530px, calc(100dvh - 24px)) !important;
-  max-height: calc(100dvh - 24px) !important;
-  max-height: calc(100vh - 24px) !important;
+  min-height: min(530px, calc(100dvh - max(28px, env(safe-area-inset-top, 16px) + env(safe-area-inset-bottom, 12px)))) !important;
+  max-height: calc(100vh - max(28px, env(safe-area-inset-top, 16px) + env(safe-area-inset-bottom, 12px))) !important;
+  max-height: calc(100dvh - max(28px, env(safe-area-inset-top, 16px) + env(safe-area-inset-bottom, 12px))) !important;
   background: var(--surface) !important;
   overflow: hidden !important;
   display: flex !important;
   flex-direction: column !important;
-  margin: auto !important;
+  margin: max(14px, env(safe-area-inset-top, 14px)) auto max(12px, env(safe-area-inset-bottom, 12px)) !important;
   box-sizing: border-box !important;
   z-index: 99999 !important;
 }
@@ -5731,9 +5731,8 @@ button, a, input, select, textarea, .btn, .j-card button {
   display: flex !important;
   flex-direction: column !important;
   flex: 1 1 auto !important;
-  min-height: min(510px, calc(100dvh - 32px)) !important;
-  max-height: calc(100dvh - 24px) !important;
-  max-height: calc(100vh - 24px) !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
   height: auto !important;
   overflow: hidden !important;
   width: 100% !important;
@@ -5876,10 +5875,29 @@ button, a, input, select, textarea, .btn, .j-card button {
 
 #clockSelfieDialog .clock-selfie-stage video,
 #clockSelfieDialog .clock-selfie-stage canvas {
+  position: absolute !important;
+  inset: 0 !important;
   width: 100% !important;
   height: 100% !important;
   object-fit: cover !important;
   display: block !important;
+}
+
+#clockSelfieDialog .clock-selfie-stage canvas {
+  z-index: 2 !important;
+}
+
+body #clockSelfieDialog .clock-selfie-stage video.hidden,
+body #clockSelfieDialog .clock-selfie-stage canvas.hidden,
+body #clockSelfieDialog .clock-selfie-stage [hidden] {
+  display: none !important;
+  visibility: hidden !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+#clockSelfieDialog .clock-selfie-stage.has-capture:after {
+  display: none !important;
 }
 
 #clockSelfieDialog .clock-selfie-stage:after {
@@ -6029,6 +6047,14 @@ button, a, input, select, textarea, .btn, .j-card button {
   grid-template-columns: 1fr 1.35fr !important;
   gap: 10px !important;
   width: 100% !important;
+}
+
+#clockSelfieDialog .clock-selfie-confirm-row #clockSelfieConfirm {
+  grid-column: auto !important;
+}
+
+#clockSelfieDialog .clock-selfie-confirm-row:has(#clockSelfieRetake.hidden) {
+  grid-template-columns: 1fr !important;
 }
 
 #clockSelfieDialog .dialog-actions .btn {

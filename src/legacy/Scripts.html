@@ -8042,7 +8042,10 @@
       retake = $("#clockSelfieRetake"),
       confirm = $("#clockSelfieConfirm");
     canvas?.classList.add("hidden");
+    if (canvas) canvas.hidden = true;
     video?.classList.remove("hidden");
+    if (video) video.hidden = false;
+    $("#clockSelfieDialog .clock-selfie-stage")?.classList.remove("has-capture");
     placeholder?.classList.remove("hidden");
     retake?.classList.add("hidden");
     $("#clockSelfieConfirmRow")?.classList.add("hidden");
@@ -8251,27 +8254,56 @@
       );
     });
   }
+  function isClockCanvasSolidBlack_(context, width, height) {
+    try {
+      const sampleCols = 4, sampleRows = 4;
+      for (let r = 1; r <= sampleRows; r += 1) {
+        for (let c = 1; c <= sampleCols; c += 1) {
+          const x = Math.min(width - 1, Math.floor((width * c) / (sampleCols + 1)));
+          const y = Math.min(height - 1, Math.floor((height * r) / (sampleRows + 1)));
+          const pixel = context.getImageData(x, y, 1, 1).data;
+          if (pixel[0] > 5 || pixel[1] > 5 || pixel[2] > 5) return false;
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   async function setClockSelfieCanvas_(source, width, height, mirror) {
     const video = $("#clockSelfieVideo"),
       canvas = $("#clockSelfieCanvas"),
       context = canvas.getContext("2d"),
       encodingId = ++CLOCK_SELFIE_ENCODING_ID_;
-    canvas.width = width;
-    canvas.height = height;
-    context.save();
-    if (mirror) {
-      context.translate(width, 0);
-      context.scale(-1, 1);
+    const drawFrame = () => {
+      canvas.width = width;
+      canvas.height = height;
+      context.save();
+      if (mirror) {
+        context.translate(width, 0);
+        context.scale(-1, 1);
+      }
+      context.drawImage(source, 0, 0, width, height);
+      context.restore();
+    };
+    drawFrame();
+    // Em alguns iPhones/PWA, o primeiro frame logo após abrir a câmera pode chegar preto;
+    // aguarda um frame adicional antes de encerrar o stream caso todos os pontos estejam pretos.
+    if (source === video && isClockCanvasSolidBlack_(context, width, height)) {
+      await new Promise((r) => setTimeout(r, 240));
+      if (encodingId !== CLOCK_SELFIE_ENCODING_ID_) return;
+      drawFrame();
     }
-    context.drawImage(source, 0, 0, width, height);
-    context.restore();
     stopClockSelfieStream_();
     const dataUrl = await clockSelfieDataUrl_(canvas);
     if (encodingId !== CLOCK_SELFIE_ENCODING_ID_) return;
     CLOCK_SELFIE_DATA_ = dataUrl;
     $("#clockSelfiePlaceholder").classList.add("hidden");
     video.classList.add("hidden");
+    video.hidden = true;
     canvas.classList.remove("hidden");
+    canvas.hidden = false;
+    $("#clockSelfieDialog .clock-selfie-stage")?.classList.add("has-capture");
     $("#clockSelfieCapture").classList.add("hidden");
     $("#clockSelfieNative").classList.add("hidden");
     $("#clockSelfieContingency")?.classList.add("hidden");

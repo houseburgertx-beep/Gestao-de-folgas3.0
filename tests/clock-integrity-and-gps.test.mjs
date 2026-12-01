@@ -436,3 +436,16 @@ test("UI renova GPS automaticamente se a leitura em cache vencer exatamente no r
   assert.deepEqual(gpsOptions.map((o) => Boolean(o.fresh)), [false, true]);
   assert.equal(confirmed, 1);
 });
+
+test("CSS da selfie garante que video.hidden nunca cubra o canvas capturado, alinha botões e respeita safe-area do iOS", async () => {
+  const css = await readFile(new URL("../src/cozinhaflow.css", import.meta.url), "utf8");
+  const scripts = await readFile(new URL("../src/legacy/Scripts.html", import.meta.url), "utf8");
+  assert.match(css, /body\s+#clockSelfieDialog\s+\.clock-selfie-stage\s+video\.hidden/);
+  assert.match(css, /body\s+#clockSelfieDialog\s+\.clock-selfie-stage\s+canvas\.hidden/);
+  assert.match(css, /#clockSelfieDialog\s+\.clock-selfie-stage\s+video,\s*#clockSelfieDialog\s+\.clock-selfie-stage\s+canvas\s*\{[^}]*position:\s*absolute\s*!important/s);
+  assert.match(css, /#clockSelfieDialog\s+\.clock-selfie-confirm-row\s+#clockSelfieConfirm\s*\{\s*grid-column:\s*auto\s*!important/s);
+  assert.match(css, /#clockSelfieDialog\.clock-selfie-dialog\[open\][^}]*env\(safe-area-inset-top/s);
+  assert.match(scripts, /video\.hidden\s*=\s*true/);
+  assert.match(scripts, /canvas\.hidden\s*=\s*false/);
+  assert.match(scripts, /isClockCanvasSolidBlack_/);
+});
