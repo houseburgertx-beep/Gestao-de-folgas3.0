@@ -1328,6 +1328,13 @@
         openLeaveBalanceDetailsDialog(ownEmpId);
       };
     }
+    if ($("#employeeBalanceEyeBtn")) {
+      $("#employeeBalanceEyeBtn").onclick = (event) => {
+        event.preventDefault();
+        const empId = $("#employeeId")?.value || "";
+        if (empId) openLeaveBalanceDetailsDialog(empId);
+      };
+    }
     document.querySelectorAll("[data-leave-balance-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const tab = btn.dataset.leaveBalanceTab || "active";
@@ -4528,9 +4535,63 @@
     return TIME_OFF_REFRESH_PROMISE_;
   }
 
+  function renderTimeOffBalancesStrip_(query) {
+    const strip = $("#timeOffBalancesStrip");
+    if (!strip) return;
+    const eyeSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg>';
+    const activeEmployees = arr(state.employees).filter((e) => e && bool(val(e, "Ativo", "ativo") !== "" ? val(e, "Ativo", "ativo") : true));
+    if (!isManager() && !isKitchenChief()) {
+      const ownId = String(val(state.user, "FuncionarioID", "funcionarioId") || "");
+      const me = activeEmployees.find((e) => String(idOf(e, "Funcionario")) === ownId);
+      if (!me) {
+        strip.classList.add("hidden");
+        strip.innerHTML = "";
+        return;
+      }
+      const bal = Number(val(me, "SaldoFolgas", "saldoFolgas") || 0);
+      strip.classList.remove("hidden");
+      strip.innerHTML = `<div class="timeoff-balance-self">
+        <div class="timeoff-balance-self-info">
+          <span>Suas folgas extras disponíveis</span>
+          <strong>${esc(formatLeaveUnits_(bal))} ${Math.abs(bal) === 1 ? "folga extra" : "folgas extras"}</strong>
+        </div>
+        <button type="button" class="leave-balance-eye-pill" data-action="view-leave-balance" data-id="${esc(ownId)}" aria-label="Ver origem das minhas folgas extras">
+          ${eyeSvg}<span>Ver origem</span>
+        </button>
+      </div>`;
+      return;
+    }
+    const filtered = activeEmployees
+      .filter((e) => !query || String(val(e, "Nome", "nome") || "").toLowerCase().includes(query))
+      .sort((a, b) => Number(val(b, "SaldoFolgas", "saldoFolgas") || 0) - Number(val(a, "SaldoFolgas", "saldoFolgas") || 0) || String(val(a, "Nome", "nome") || "").localeCompare(String(val(b, "Nome", "nome") || ""), "pt-BR"));
+    if (!filtered.length) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.innerHTML = `<div class="timeoff-balances-head">
+      <span>Saldo de folgas extras da equipe</span>
+      <small>Toque no colaborador para ver a origem de cada folga</small>
+    </div>
+    <div class="timeoff-balances-chips">
+      ${filtered.map((emp) => {
+        const eid = idOf(emp, "Funcionario");
+        const nome = String(val(emp, "Nome", "nome") || "Colaborador").trim();
+        const shortName = nome.split(/\s+/).slice(0, 2).join(" ");
+        const bal = Number(val(emp, "SaldoFolgas", "saldoFolgas") || 0);
+        return `<button type="button" class="timeoff-balance-chip" data-action="view-leave-balance" data-id="${esc(eid)}" title="Ver origem das folgas de ${esc(nome)}">
+          <span>${esc(shortName)}</span>
+          <b>${esc(formatLeaveUnits_(bal))}</b>
+          ${eyeSvg}
+        </button>`;
+      }).join("")}
+    </div>`;
+  }
   function renderTimeOff() {
     const q = $("#timeOffSearch").value.toLowerCase(),
       s = $("#timeOffStatusFilter").value;
+    renderTimeOffBalancesStrip_(q);
     const rows = state.timeOff.filter(
       (x) =>
         (!q ||
@@ -4539,17 +4600,22 @@
             .includes(q)) &&
         (!s || val(x, "Status", "status") === s),
     );
+    const eyeSvg = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg>';
     $("#timeOffBody").innerHTML =
       rows
         .map((x) => {
           const id = idOf(x, "Folga"),
+            empId = String(val(x, "FuncionarioID", "funcionarioId") || ""),
             reqAt = formatRequestDateLabel_(
               extractRequestDateRaw_(x),
             ),
             actions = isKitchenChief()
               ? '<span class="status">Somente leitura</span>'
               : `<div class="row-actions"><button data-action="edit-timeoff" data-id="${esc(id)}">Editar</button><button data-action="cancel" data-id="${esc(id)}">Cancelar</button>${isEmployee() && statusClass(val(x, "Status", "status")) === "approved" ? `<button onclick="openAcknowledgementDialog('${esc(id)}')">Confirmar ciência</button>` : ""}</div>`;
-          return `<tr><td>${person(val(x, "NomeFuncionario", "nomeFuncionario"), val(x, "EmailFuncionario", "emailFuncionario"))}</td><td>${esc(val(x, "NomeLoja", "nomeLoja"))}</td><td>${dateBR(val(x, "DataInicio", "dataInicio"))}${iso(val(x, "DataFim", "dataFim")) !== iso(val(x, "DataInicio", "dataInicio")) ? " → " + dateBR(val(x, "DataFim", "dataFim")) : ""}${reqAt ? `<div><span class="table-sub-date">Solicitado em ${esc(reqAt)}</span></div>` : ""}</td><td>${esc(val(x, "TipoFolga", "tipoFolga"))}</td><td>${esc(val(x, "Origem", "origem"))}</td><td>${badge(val(x, "Status", "status"))}</td><td>${actions}</td></tr>`;
+          const empEye = empId
+            ? `<button type="button" class="leave-balance-eye-btn" data-action="view-leave-balance" data-id="${esc(empId)}" title="Ver origem das folgas extras" aria-label="Ver origem das folgas extras">${eyeSvg}</button>`
+            : "";
+          return `<tr><td><div class="leave-balance-inline">${person(val(x, "NomeFuncionario", "nomeFuncionario"), val(x, "EmailFuncionario", "emailFuncionario"))}${empEye}</div></td><td>${esc(val(x, "NomeLoja", "nomeLoja"))}</td><td>${dateBR(val(x, "DataInicio", "dataInicio"))}${iso(val(x, "DataFim", "dataFim")) !== iso(val(x, "DataInicio", "dataInicio")) ? " → " + dateBR(val(x, "DataFim", "dataFim")) : ""}${reqAt ? `<div><span class="table-sub-date">Solicitado em ${esc(reqAt)}</span></div>` : ""}</td><td>${esc(val(x, "TipoFolga", "tipoFolga"))}</td><td>${esc(val(x, "Origem", "origem"))}</td><td>${badge(val(x, "Status", "status"))}</td><td>${actions}</td></tr>`;
         })
         .join("") || empty(7);
   }
@@ -5064,6 +5130,7 @@
                   </button>
                 </div>
                 ${empEmail ? `<div style="font-size: 11px; color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(empEmail)}</div>` : ""}
+                <div class="employee-balance-mobile-tag"><button type="button" class="leave-balance-eye-pill" data-action="view-leave-balance" data-id="${esc(id)}" title="Ver origem das folgas extras de ${esc(empName)}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>${esc(formatLeaveUnits_(val(x, "SaldoFolgas", "saldoFolgas") || 0))} ${Number(val(x, "SaldoFolgas", "saldoFolgas") || 0) === 1 ? "folga" : "folgas"}</span></button></div>
                 ${debtTag}
               </div>
             </div>`;
@@ -6015,6 +6082,7 @@
     $("#employeeContract").value = val(x, "TipoContrato", "tipoContrato");
     $("#employeeBalance").value = val(x, "SaldoFolgas", "saldoFolgas") || 0;
     if ($("#employeeBalanceReason")) $("#employeeBalanceReason").value = "";
+    if ($("#employeeBalanceEyeBtn")) $("#employeeBalanceEyeBtn").classList.toggle("hidden", !x);
     $("#employeeFixedDay1").value = val(
       x,
       "DiaFolgaPreferencial",

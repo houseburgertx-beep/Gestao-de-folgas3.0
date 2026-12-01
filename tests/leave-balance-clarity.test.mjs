@@ -183,17 +183,21 @@ test("createEmployee e updateEmployee registram origem e motivo no extrato de sa
   }
 });
 
-test("interface expõe olhinho minimalista na Home, Solicitação e Funcionários e modal sem emojis", async () => {
-  const [journey, dialogs, scripts] = await Promise.all([
+test("interface expõe olhinho minimalista na Home, Folgas, Solicitação, Funcionários e Edição sem emojis", async () => {
+  const [journey, indexHtml, dialogs, scripts] = await Promise.all([
     readFile(new URL("../src/journey.js", import.meta.url), "utf8"),
+    readFile(new URL("../src/legacy/Index.html", import.meta.url), "utf8"),
     readFile(new URL("../src/legacy/Dialogs.html", import.meta.url), "utf8"),
     readFile(new URL("../src/legacy/Scripts.html", import.meta.url), "utf8"),
   ]);
   assert.match(journey, /data-j-leave-balance-info/);
+  assert.equal((indexHtml.match(/id="timeOffBalancesStrip"/g) || []).length, 1);
   assert.match(dialogs, /id="leaveBalanceDetailsDialog"/);
   assert.match(dialogs, /id="timeOffRequesterBalanceEye"/);
   assert.match(dialogs, /id="employeeBalanceReason"/);
+  assert.match(dialogs, /id="employeeBalanceEyeBtn"/);
   assert.match(scripts, /data-action="view-leave-balance"/);
+  assert.match(scripts, /renderTimeOffBalancesStrip_/);
   assert.match(scripts, /openLeaveBalanceDetailsDialog/);
 
   const modalChunk = dialogs.slice(
