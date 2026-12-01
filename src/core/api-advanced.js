@@ -1389,9 +1389,14 @@ export function createAdvancedHandlers() {
         runtime.list("Comunicados", { profile }),
         runtime.list("ComunicadosLeituras", { profile }),
       ]);
+      const readerId = String(profile.FuncionarioID || profile.UsuarioID || "").trim();
       const readIds = new Set(
         reads
-          .filter((item) => item.FuncionarioID === profile.FuncionarioID)
+          .filter((item) => {
+            const itemReader = String(item.FuncionarioID || item.UsuarioID || "").trim();
+            return (readerId && itemReader === readerId) ||
+              (profile.UsuarioID && String(item.UsuarioID || "").trim() === String(profile.UsuarioID).trim());
+          })
           .map((item) => item.ComID),
       );
       const readsCountByComId = {};
@@ -1497,19 +1502,23 @@ export function createAdvancedHandlers() {
       const values = dropClientToken(args);
       const announcement = await runtime.getById("Comunicados", values[0]);
       assert(announcement, "Comunicado não encontrado.");
+      const readerId = String(profile.FuncionarioID || profile.UsuarioID || "").trim();
+      assert(readerId, "Usuário sem identificação para confirmar leitura.");
       const existing = (
         await runtime.list("ComunicadosLeituras", { profile })
       ).find(
         (item) =>
           item.ComID === announcement.ComID &&
-          item.FuncionarioID === profile.FuncionarioID,
+          (String(item.FuncionarioID || "").trim() === readerId ||
+            (profile.UsuarioID && String(item.UsuarioID || "").trim() === String(profile.UsuarioID).trim())),
       );
       if (existing) return success(existing, "Leitura já confirmada.");
       const saved = await runtime.upsert("ComunicadosLeituras", {
-        LeituraID: `${announcement.ComID}__${profile.FuncionarioID}`,
+        LeituraID: `${announcement.ComID}__${readerId}`,
         ComID: announcement.ComID,
-        FuncionarioID: profile.FuncionarioID,
-        LojaID: profile.LojaID,
+        FuncionarioID: readerId,
+        UsuarioID: profile.UsuarioID || "",
+        LojaID: profile.LojaID || "",
         LidoEm: nowIso(),
         UserAgent: navigator.userAgent.slice(0, 300),
       });

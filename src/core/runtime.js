@@ -1050,6 +1050,15 @@ export class FirebaseRuntime {
     return clone(profile);
   }
 
+  async patchAccess(uid, changes) {
+    const clean = cleanObject(changes || {});
+    await update(this.appRef(`access/${pathKey(uid)}`), clean);
+    if (this.auth.currentUser?.uid === uid && this.profile) {
+      this.profile = clone({ ...this.profile, ...clean });
+    }
+    return clone(this.profile || clean);
+  }
+
   async deleteAccess(uid) {
     await remove(this.appRef(`access/${pathKey(uid)}`));
     if (this.auth.currentUser?.uid === uid) this.profile = null;

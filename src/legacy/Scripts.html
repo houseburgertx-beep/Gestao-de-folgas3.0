@@ -1087,6 +1087,13 @@
       d.scrollTop = 0;
     });
   }
+  function hasOpenDialog_() {
+    return Boolean(document.querySelector("dialog[open]"));
+  }
+  function dismissStorageScope_() {
+    const u = state.user || state.profile || state.bootstrap?.user || {};
+    return String(u.UsuarioID || u.FuncionarioID || u.Email || "anon").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "_");
+  }
   function closeDialog(id, force) {
     const d = typeof id === "string" ? $("#" + id) : id;
     const dialogId = typeof id === "string" ? id : (d ? d.id : "");
@@ -1107,6 +1114,15 @@
       window.__PRIVACY_POLICY_POPUP_DISMISSED__ = true;
       try {
         sessionStorage.setItem("gf_privacy_policy_session_dismissed", "1");
+        // No iOS PWA o sessionStorage zera ao fechar o app; adia o pop-up automático por 7 dias.
+        const snoozeUntil = Date.now() + 7 * 24 * 60 * 60 * 1000;
+        localStorage.setItem(`gf_privacy_policy_snoozed_until_${dismissStorageScope_()}`, String(snoozeUntil));
+      } catch (_) {}
+    }
+    if (dialogId === "operationalNoticeDialog" && CURRENT_OPERATIONAL_NOTICE_ID_) {
+      try {
+        sessionStorage.setItem("operational_notice_seen_" + CURRENT_OPERATIONAL_NOTICE_ID_, "true");
+        localStorage.setItem(`gf_operational_notice_dismissed_${dismissStorageScope_()}_${CURRENT_OPERATIONAL_NOTICE_ID_}`, "1");
       } catch (_) {}
     }
   }
@@ -8993,12 +9009,12 @@
       if (sessionToken()) {
         try {
           await Promise.race([
-            call(FN.acknowledgePrivacyPolicy, {
+            call(FN.acknowledgePrivacyPolicy, sessionToken(), {
               version: "1.0",
               signature: rubricBase64,
               device: navigator.userAgent || "",
             }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("tempo limite")), 4000)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("tempo limite")), 6000)),
           ]);
         } catch (callErr) {
           console.warn("Aviso ao sincronizar ciência no backend:", callErr);
@@ -9021,10 +9037,12 @@
     const ack = getPrivacyPolicyAck_();
     if (ack) return;
 
-    // 2. Já dispensado na sessão atual do navegador?
+    // 2. Já dispensado na sessão atual ou adiado em localStorage (evita reabrir toda vez no iOS PWA)?
     if (window.__PRIVACY_POLICY_POPUP_DISMISSED__) return;
     try {
       if (sessionStorage.getItem("gf_privacy_policy_session_dismissed") === "1") return;
+      const snoozeUntil = Number(localStorage.getItem(`gf_privacy_policy_snoozed_until_${dismissStorageScope_()}`) || 0);
+      if (Number.isFinite(snoozeUntil) && snoozeUntil > Date.now()) return;
     } catch {}
 
     window.__PRIVACY_POLICY_POPUP_DISMISSED__ = true;
@@ -9033,11 +9051,11 @@
     } catch {}
 
     setTimeout(() => {
-      // Re-verificar antes de abrir caso tenha assinado durante o intervalo
-      if (!getPrivacyPolicyAck_()) {
+      // Nunca empilhar sobre outro modal aberto (ex.: Aviso Operacional ou Selfie do Ponto)
+      if (!getPrivacyPolicyAck_() && !hasOpenDialog_()) {
         openPrivacyPolicyDialog(true);
       }
-    }, 500);
+    }, 1200);
   }
 
   function printPrivacyPolicy_() {
@@ -12540,19 +12558,29 @@
 
   function checkOperationalNoticePopup_() {
     if (!state.operationalAnnouncements || !state.operationalAnnouncements.length) return;
+    // Nunca empilha sobre outro modal já aberto (ex.: selfie do ponto ou política de privacidade)
+    if (hasOpenDialog_()) return;
     const userStoreId = String(state.user?.LojaID || state.user?.lojaId || "");
+    const scope = dismissStorageScope_();
     const pendingNotice = state.operationalAnnouncements.find((item) => {
       const targetStore = String(item.LojaID || "");
       const matchesStore = !targetStore || targetStore === userStoreId;
-      const seenInSession = sessionStorage.getItem("operational_notice_seen_" + item.ComID);
+      let seen = false;
+      try {
+        seen =
+          sessionStorage.getItem("operational_notice_seen_" + item.ComID) === "true" ||
+          localStorage.getItem(`gf_operational_notice_dismissed_${scope}_${item.ComID}`) === "1";
+      } catch (_) {}
       const isUnread = !item.jaLido;
-      return matchesStore && isUnread && !seenInSession;
+      return matchesStore && isUnread && !seen;
     });
 
     if (!pendingNotice) return;
 
     CURRENT_OPERATIONAL_NOTICE_ID_ = pendingNotice.ComID;
-    sessionStorage.setItem("operational_notice_seen_" + pendingNotice.ComID, "true");
+    try {
+      sessionStorage.setItem("operational_notice_seen_" + pendingNotice.ComID, "true");
+    } catch (_) {}
 
     const dialog = $("#operationalNoticeDialog");
     if (!dialog) return;
@@ -12586,7 +12614,10 @@
     closeDialog("operationalNoticeDialog");
     if (!id) return;
 
-    sessionStorage.setItem("operational_notice_seen_" + id, "true");
+    try {
+      sessionStorage.setItem("operational_notice_seen_" + id, "true");
+      localStorage.setItem(`gf_operational_notice_dismissed_${dismissStorageScope_()}_${id}`, "1");
+    } catch (_) {}
     const found = (state.operationalAnnouncements || []).find((c) => c.ComID === id);
     if (found) found.jaLido = true;
     publishJourney_();

@@ -5810,15 +5810,15 @@ button, a, input, select, textarea, .btn, .j-card button {
   padding: 0 !important;
   max-width: 480px !important;
   width: min(480px, calc(100vw - 20px)) !important;
-  max-height: calc(100dvh - 28px) !important;
-  max-height: calc(100vh - 28px) !important;
+  max-height: calc(100vh - max(32px, env(safe-area-inset-top, 16px) + env(safe-area-inset-bottom, 12px))) !important;
+  max-height: calc(100dvh - max(32px, env(safe-area-inset-top, 16px) + env(safe-area-inset-bottom, 12px))) !important;
   height: auto !important;
   min-height: 240px !important;
   background: var(--surface, #ffffff) !important;
   overflow: hidden !important;
   display: flex !important;
   flex-direction: column !important;
-  margin: auto !important;
+  margin: max(14px, env(safe-area-inset-top, 14px)) auto max(12px, env(safe-area-inset-bottom, 12px)) !important;
   box-sizing: border-box !important;
   z-index: 99999 !important;
 }

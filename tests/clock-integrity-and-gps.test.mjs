@@ -449,3 +449,17 @@ test("CSS da selfie garante que video.hidden nunca cubra o canvas capturado, ali
   assert.match(scripts, /canvas\.hidden\s*=\s*false/);
   assert.match(scripts, /isClockCanvasSolidBlack_/);
 });
+
+test("modais iniciais nunca empilham, respeitam adiamento persistente em localStorage e corrigem visual mobile", async () => {
+  const scripts = await readFile(new URL("../src/legacy/Scripts.html", import.meta.url), "utf8");
+  const styles = await readFile(new URL("../src/legacy/Styles.html", import.meta.url), "utf8");
+  const css = await readFile(new URL("../src/cozinhaflow.css", import.meta.url), "utf8");
+
+  assert.match(scripts, /function hasOpenDialog_\(\)/);
+  assert.match(scripts, /!getPrivacyPolicyAck_\(\)\s*&&\s*!hasOpenDialog_\(\)/);
+  assert.match(scripts, /gf_privacy_policy_snoozed_until_/);
+  assert.match(scripts, /gf_operational_notice_dismissed_/);
+  assert.match(styles, /#privacyPolicyDialog::before\s*\{\s*display:\s*none\s*!important;/);
+  assert.match(styles, /#privacyPolicyDialogFooter\s*\{[^}]*flex-direction:\s*column\s*!important/s);
+  assert.match(css, /#operationalNoticeDialog\.operational-notice-modal\[open\],[\s\S]*env\(safe-area-inset-top/);
+});

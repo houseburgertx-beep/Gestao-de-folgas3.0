@@ -2740,10 +2740,22 @@ export function createBaseHandlers() {
       };
 
       if (profile.UsuarioID) {
-        await runtime.saveAccess(profile.UsuarioID, {
-          ...profile,
-          ...updateData,
-        });
+        try {
+          await runtime.saveAccess(profile.UsuarioID, {
+            ...profile,
+            ...updateData,
+          });
+        } catch (error) {
+          if (isPermissionDenied(error) && typeof runtime.patchAccess === "function") {
+            await runtime.patchAccess(profile.UsuarioID, updateData).catch((patchErr) => {
+              if (!isPermissionDenied(patchErr)) {
+                console.warn("Aviso ao registrar ciência no acesso:", patchErr.message);
+              }
+            });
+          } else if (!isPermissionDenied(error)) {
+            console.warn("Aviso ao registrar ciência no acesso:", error.message);
+          }
+        }
       }
 
       let employeeId = profile.FuncionarioID || "";
