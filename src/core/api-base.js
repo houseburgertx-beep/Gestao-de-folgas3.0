@@ -70,7 +70,19 @@ const isManager = (profile) =>
   role(profile).includes("respons") ||
   role(profile).includes("gerente");
 
-export const isMonthlyLeaveEmployeeEligible = (employee) => {
+const extractYearMonth = (value) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const iso = raw.match(/^(\d{4}-\d{2})/);
+  if (iso) return iso[1];
+  const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (br) return `${br[3]}-${br[2]}`;
+  const parsed = Date.parse(raw);
+  if (Number.isFinite(parsed)) return new Date(parsed).toISOString().slice(0, 7);
+  return "";
+};
+
+export const isMonthlyLeaveEmployeeEligible = (employee, month = "") => {
   const activeValue = employee?.Ativo ?? employee?.ativo;
   const status = String(
     activeValue ?? employee?.Status ?? employee?.status ?? "",
@@ -83,10 +95,23 @@ export const isMonthlyLeaveEmployeeEligible = (employee) => {
     ["false", "0", "não", "nao", "inativo", "inactive", "desligado"].includes(
       status,
     );
-  return (
-    Boolean(employee?.FuncionarioID) &&
-    !explicitlyInactive
-  );
+  if (!employee?.FuncionarioID || explicitlyInactive) return false;
+  const targetMonth = /^\d{4}-\d{2}$/.test(String(month || ""))
+    ? String(month)
+    : "";
+  if (targetMonth) {
+    // Colaborador criado ou admitido no mês corrente (ou futuro) só ganha folga extra
+    // na virada do mês seguinte — nunca no ato do cadastro ou primeiro login.
+    const createdMonth = extractYearMonth(
+      employee.DataCriacao || employee.dataCriacao,
+    );
+    if (createdMonth && createdMonth >= targetMonth) return false;
+    const admittedMonth = extractYearMonth(
+      employee.DataAdmissao || employee.dataAdmissao,
+    );
+    if (admittedMonth && admittedMonth >= targetMonth) return false;
+  }
+  return true;
 };
 
 const isActiveEmployee = (employee) =>
@@ -417,7 +442,9 @@ const ensureMonthlyLeaveCredits = async (profile, employees) => {
     };
   }
   const month = todayIso().slice(0, 7);
-  const eligible = employees.filter(isMonthlyLeaveEmployeeEligible);
+  const eligible = employees.filter((employee) =>
+    isMonthlyLeaveEmployeeEligible(employee, month),
+  );
   const existingNoticeIds = new Set(
     (await runtime.list("Notificacoes", { profile }).catch(() => []))
       .filter((notice) => String(notice.Competencia || "") === month)
@@ -483,6 +510,261 @@ const ensureMonthlyLeaveCredits = async (profile, employees) => {
     noticesFailed: results.filter((result) => result.noticeFailed).length,
   };
 };
+
+const MONTH_ABBR_PT = [
+  "Jan", "Fev", "Mar", "Abr", "Mai", "Jun",
+  "Jul", "Ago", "Set", "Out", "Nov", "Dez",
+];
+
+const formatCompetenceShort = (comp) => {
+  const m = String(comp || "").match(/^(\d{4})-(\d{2})$/);
+  if (!m) return String(comp || "");
+  const idx = Number(m[2]) - 1;
+  return idx >= 0 && idx < 12 ? `${MONTH_ABBR_PT[idx]}/${m[1]}` : `${m[2]}/${m[1]}`;
+};
+
+const formatDateShortBR = (value) => {
+  const raw = String(value || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw.split("-").reverse().join("/");
+  return "";
+};
+
+const describeLeaveMovement = (entry, timeOffById) => {
+  const id = String(entry.id || "");
+  const delta = Math.round(Number(entry.delta || 0) * 100) / 100;
+  const tipo = String(entry.tipo || "").trim();
+  const motivo = String(entry.motivo || "").trim();
+  const competence = String(entry.competencia || "").trim();
+  const refId = String(entry.referenciaId || "").trim();
+  const nomeFeriado = String(entry.nomeFeriado || "").trim();
+  const dataFeriado = formatDateShortBR(entry.dataFeriado);
+  const linkedTimeOff = refId ? timeOffById.get(refId) : null;
+
+  if (id.startsWith("credito-mensal-") || /cr[eé]dito mensal|quinta folga/i.test(tipo)) {
+    const comp = competence || (id.match(/(\d{4}-\d{2})$/)?.[1] || "");
+    return {
+      title: comp ? `Folga extra mensal · ${formatCompetenceShort(comp)}` : "Folga extra mensal",
+      detail: "Crédito automático da virada do mês",
+      category: "mensal",
+    };
+  }
+  if (id.startsWith("credito-feriado-") || /feriado/i.test(tipo)) {
+    const label = nomeFeriado || tipo.replace(/^cr[eé]dito por feriado:?\s*/i, "").trim() || "Feriado oficial";
+    return {
+      title: `Feriado · ${label}`,
+      detail: dataFeriado ? `Folga compensatória do feriado (${dataFeriado})` : "Folga compensatória por feriado",
+      category: "feriado",
+    };
+  }
+  if (id.startsWith("saldo-inicial-") || /saldo inicial/i.test(tipo)) {
+    return {
+      title: "Saldo inicial cadastrado",
+      detail: motivo || "Folgas registradas na entrada do cadastro",
+      category: "inicial",
+    };
+  }
+  if (id.startsWith("ajuste-manual-") || /ajuste manual/i.test(tipo)) {
+    return {
+      title: delta >= 0 ? "Folga concedida pela gestão" : "Ajuste manual da gestão",
+      detail: motivo || (delta >= 0 ? "Crédito manual adicionado pela gestão" : "Débito manual aplicado pela gestão"),
+      category: "ajuste",
+    };
+  }
+  if (/banco de horas|hora extra/i.test(tipo) || /banco-horas/i.test(id)) {
+    return {
+      title: "Conversão de banco de horas",
+      detail: motivo || tipo || "Saldo convertido em folga extra",
+      category: "banco",
+    };
+  }
+  if (/estorno|cancel/i.test(tipo) || (delta > 0 && /folga/i.test(id))) {
+    const dt = linkedTimeOff ? formatDateShortBR(linkedTimeOff.DataInicio) : "";
+    return {
+      title: dt ? `Estorno de folga · ${dt}` : "Estorno de folga cancelada",
+      detail: motivo || "Saldo devolvido após cancelamento",
+      category: "estorno",
+    };
+  }
+  if (delta < 0 && (id.startsWith("folga-") || /folga/i.test(tipo) || linkedTimeOff)) {
+    const dtStart = linkedTimeOff ? formatDateShortBR(linkedTimeOff.DataInicio) : "";
+    const dtEnd = linkedTimeOff && linkedTimeOff.DataFim && linkedTimeOff.DataFim !== linkedTimeOff.DataInicio
+      ? formatDateShortBR(linkedTimeOff.DataFim)
+      : "";
+    const dateRangeText = dtStart ? (dtEnd ? `${dtStart} a ${dtEnd}` : dtStart) : "";
+    const leaveKind = linkedTimeOff?.TipoFolga || tipo || "Folga";
+    return {
+      title: dateRangeText ? `Folga utilizada · ${dateRangeText}` : "Folga utilizada",
+      detail: motivo || linkedTimeOff?.Motivo || leaveKind,
+      category: "uso",
+    };
+  }
+  return {
+    title: tipo || (delta >= 0 ? "Crédito de folga extra" : "Uso de folga extra"),
+    detail: motivo || (competence ? `Competência ${formatCompetenceShort(competence)}` : "Movimentação registrada no saldo"),
+    category: delta >= 0 ? "credito" : "uso",
+  };
+};
+
+export function buildEmployeeLeaveBalanceDetails({
+  employee = {},
+  movements = [],
+  timeOff = [],
+} = {}) {
+  const empId = String(employee.FuncionarioID || "").trim();
+  const currentBalance = Math.round(Number(employee.SaldoFolgas || 0) * 100) / 100;
+  const timeOffById = new Map(
+    (timeOff || [])
+      .filter((item) => item && (item.FolgaID || item.id))
+      .map((item) => [String(item.FolgaID || item.id), item]),
+  );
+
+  const byId = new Map();
+
+  // 1. Movimentações formais da tabela MovimentosSaldoFolgas
+  for (const row of movements || []) {
+    if (!row) continue;
+    if (empId && String(row.FuncionarioID || "").trim() !== empId) continue;
+    const id = String(row.MovimentoID || "").trim();
+    const delta = Number(row.AjusteAplicado ?? row.Delta ?? 0);
+    if (!id || !Number.isFinite(delta) || delta === 0) continue;
+    byId.set(id, {
+      id,
+      delta,
+      tipo: row.Tipo || "",
+      motivo: row.Motivo || row.Observacao || "",
+      competencia: row.Competencia || "",
+      referenciaId: row.ReferenciaID || "",
+      nomeFeriado: row.NomeFeriado || "",
+      dataFeriado: row.DataFeriado || "",
+      date: row.DataMovimento || row.DataCriacao || "",
+      actor: row.CriadoPor || "",
+    });
+  }
+
+  // 2. Complementa com SaldoFolgasLancamentos gravados diretamente no cadastro do funcionário
+  const ledger = employee.SaldoFolgasLancamentos && typeof employee.SaldoFolgasLancamentos === "object"
+    ? employee.SaldoFolgasLancamentos
+    : {};
+  for (const [key, item] of Object.entries(ledger)) {
+    if (!item || typeof item !== "object") continue;
+    const delta = Number(item.Delta ?? item.AjusteAplicado ?? 0);
+    if (!Number.isFinite(delta) || delta === 0) continue;
+    if (!byId.has(key)) {
+      byId.set(key, {
+        id: key,
+        delta,
+        tipo: item.Tipo || "",
+        motivo: item.Motivo || item.Observacao || "",
+        competencia: item.Competencia || "",
+        referenciaId: item.FolgaID || item.FeriadoID || item.ReferenciaID || "",
+        nomeFeriado: item.NomeFeriado || "",
+        dataFeriado: item.DataFeriado || "",
+        date: item.DataAtualizacao || item.DataMovimento || "",
+        actor: item.CriadoPor || "",
+      });
+    } else {
+      const existing = byId.get(key);
+      if (!existing.nomeFeriado && item.NomeFeriado) existing.nomeFeriado = item.NomeFeriado;
+      if (!existing.dataFeriado && item.DataFeriado) existing.dataFeriado = item.DataFeriado;
+      if (!existing.motivo && (item.Motivo || item.Observacao)) existing.motivo = item.Motivo || item.Observacao;
+    }
+  }
+
+  const chronological = [...byId.values()]
+    .map((entry) => {
+      const desc = describeLeaveMovement(entry, timeOffById);
+      return {
+        id: entry.id,
+        delta: Math.round(entry.delta * 100) / 100,
+        title: desc.title,
+        detail: desc.detail,
+        category: desc.category,
+        date: String(entry.date || ""),
+        actor: String(entry.actor || ""),
+      };
+    })
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || a.id.localeCompare(b.id));
+
+  // FIFO para explicar exatamente quais créditos compõem o saldo atual disponível
+  const creditLots = chronological
+    .filter((item) => item.delta > 0)
+    .map((item) => ({ ...item, remaining: item.delta }));
+  let debitPool = Math.round(
+    chronological
+      .filter((item) => item.delta < 0)
+      .reduce((acc, item) => acc + Math.abs(item.delta), 0) * 100,
+  ) / 100;
+
+  for (const lot of creditLots) {
+    if (debitPool <= 0) break;
+    const consumed = Math.min(lot.remaining, debitPool);
+    lot.remaining = Math.round((lot.remaining - consumed) * 100) / 100;
+    debitPool = Math.round((debitPool - consumed) * 100) / 100;
+  }
+
+  const activeLeaves = creditLots
+    .filter((lot) => lot.remaining > 0)
+    .map((lot) => ({
+      id: lot.id,
+      units: lot.remaining,
+      title: lot.title,
+      detail: lot.detail,
+      category: lot.category,
+      date: lot.date,
+      actor: lot.actor,
+    }));
+
+  const trackedAvailable = Math.round(
+    activeLeaves.reduce((sum, item) => sum + item.units, 0) * 100,
+  ) / 100;
+  const legacyDiff = Math.round((currentBalance - trackedAvailable) * 100) / 100;
+
+  if (currentBalance > 0 && legacyDiff > 0) {
+    activeLeaves.unshift({
+      id: "saldo-anterior",
+      units: legacyDiff,
+      title: "Saldo anterior ao extrato",
+      detail: "Folgas acumuladas antes do detalhamento por origem",
+      category: "legacy",
+      date: String(employee.DataCriacao || ""),
+      actor: "",
+    });
+  } else if (currentBalance <= 0) {
+    activeLeaves.length = 0;
+  } else if (legacyDiff < 0) {
+    // Se o saldo atual é menor que os créditos rastreados (ex.: uso anterior ao extrato), ajusta FIFO
+    let trim = Math.abs(legacyDiff);
+    while (trim > 0 && activeLeaves.length) {
+      const oldest = activeLeaves[0];
+      const cut = Math.min(oldest.units, trim);
+      oldest.units = Math.round((oldest.units - cut) * 100) / 100;
+      trim = Math.round((trim - cut) * 100) / 100;
+      if (oldest.units <= 0) activeLeaves.shift();
+    }
+  }
+
+  const totalCredited = Math.round(
+    chronological
+      .filter((item) => item.delta > 0)
+      .reduce((sum, item) => sum + item.delta, 0) * 100,
+  ) / 100;
+  const totalUsed = Math.round(
+    chronological
+      .filter((item) => item.delta < 0)
+      .reduce((sum, item) => sum + Math.abs(item.delta), 0) * 100,
+  ) / 100;
+
+  return {
+    employeeId: empId,
+    employeeName: String(employee.Nome || "Colaborador"),
+    storeName: String(employee.NomeLoja || ""),
+    currentBalance,
+    totalCredited,
+    totalUsed,
+    activeLeaves: [...activeLeaves].reverse(),
+    history: [...chronological].reverse(),
+  };
+}
 
 const currentEmployeeFrom = (employees, profile) =>
   employees.find(
@@ -1956,13 +2238,52 @@ export function createBaseHandlers() {
     async createEmployee(args) {
       const profile = await runtime.requireProfile();
       requireManager(profile);
-      const payload = args[0] || {};
+      const values = dropClientToken(args);
+      const rawPayload = values[0] || {};
+      const balanceReason = String(rawPayload.MotivoSaldoFolgas || "").trim();
+      const payload = { ...rawPayload };
+      delete payload.MotivoSaldoFolgas;
       assert(String(payload.Nome || "").trim(), "Informe o nome.");
       assert(normalizeEmail(payload.Email), "Informe um e-mail válido.");
-      const saved = await runtime.upsert(
-        "Funcionarios",
-        await normalizeEmployee(payload, null, profile),
-      );
+      const normalized = await normalizeEmployee(payload, null, profile);
+      const initialBalance = Math.round(Number(normalized.SaldoFolgas || 0) * 100) / 100;
+      const now = nowIso();
+      if (initialBalance !== 0) {
+        const initMovId = `saldo-inicial-${normalized.FuncionarioID}`;
+        normalized.SaldoFolgasLancamentos = {
+          ...(normalized.SaldoFolgasLancamentos || {}),
+          [initMovId]: {
+            Delta: initialBalance,
+            Tipo: "Saldo inicial cadastrado",
+            Motivo: balanceReason || "Folgas informadas no cadastro inicial",
+            CriadoPor: profile.Email || "",
+            DataAtualizacao: now,
+          },
+        };
+      }
+      const saved = await runtime.upsert("Funcionarios", normalized);
+      if (initialBalance !== 0) {
+        const initMovId = `saldo-inicial-${saved.FuncionarioID}`;
+        await runtime
+          .upsert("MovimentosSaldoFolgas", {
+            MovimentoID: initMovId,
+            FuncionarioID: saved.FuncionarioID,
+            NomeFuncionario: saved.Nome || "",
+            LojaID: saved.LojaID || "",
+            Tipo: "Saldo inicial cadastrado",
+            Motivo: balanceReason || "Folgas informadas no cadastro inicial",
+            Competencia: todayIso().slice(0, 7),
+            ReferenciaID: saved.FuncionarioID,
+            Delta: initialBalance,
+            AjusteAplicado: initialBalance,
+            SaldoAntes: 0,
+            SaldoDepois: initialBalance,
+            DataMovimento: now,
+            CriadoPor: profile.Email || "",
+            Status: "Aplicado",
+          })
+          .catch(() => {});
+      }
       await audit("Criar funcionário", "Funcionarios", saved.FuncionarioID, {
         after: saved,
       });
@@ -1972,19 +2293,98 @@ export function createBaseHandlers() {
     async updateEmployee(args) {
       const profile = await runtime.requireProfile();
       requireManager(profile);
-      const [id, payload] = args;
+      const [id, rawPayload] = args;
+      const balanceReason = String(rawPayload?.MotivoSaldoFolgas || "").trim();
+      const payload = { ...(rawPayload || {}) };
+      delete payload.MotivoSaldoFolgas;
       const current = await runtime.getById("Funcionarios", id);
       assert(current, "Funcionário não encontrado.");
       scopeRecord(profile, current);
-      const saved = await runtime.upsert(
-        "Funcionarios",
-        await normalizeEmployee(payload || {}, current, profile),
-      );
+      const normalized = await normalizeEmployee(payload, current, profile);
+      const prevBal = Math.round(Number(current.SaldoFolgas || 0) * 100) / 100;
+      const nextBal = Math.round(Number(normalized.SaldoFolgas || 0) * 100) / 100;
+      const delta = Math.round((nextBal - prevBal) * 100) / 100;
+      const now = nowIso();
+      let manualMovId = "";
+      if (delta !== 0) {
+        manualMovId = `ajuste-manual-${uuid().slice(0, 12)}`;
+        normalized.SaldoFolgasLancamentos = {
+          ...(normalized.SaldoFolgasLancamentos || {}),
+          [manualMovId]: {
+            Delta: delta,
+            Tipo: "Ajuste manual da gestão",
+            Motivo:
+              balanceReason ||
+              (delta > 0
+                ? "Crédito manual adicionado pela gestão"
+                : "Ajuste manual de saldo pela gestão"),
+            CriadoPor: profile.Email || "",
+            DataAtualizacao: now,
+          },
+        };
+      }
+      const saved = await runtime.upsert("Funcionarios", normalized);
+      if (delta !== 0 && manualMovId) {
+        await runtime
+          .upsert("MovimentosSaldoFolgas", {
+            MovimentoID: manualMovId,
+            FuncionarioID: saved.FuncionarioID,
+            NomeFuncionario: saved.Nome || "",
+            LojaID: saved.LojaID || "",
+            Tipo: "Ajuste manual da gestão",
+            Motivo:
+              balanceReason ||
+              (delta > 0
+                ? "Crédito manual adicionado pela gestão"
+                : "Ajuste manual de saldo pela gestão"),
+            Competencia: todayIso().slice(0, 7),
+            ReferenciaID: saved.FuncionarioID,
+            Delta: delta,
+            AjusteAplicado: delta,
+            SaldoAntes: prevBal,
+            SaldoDepois: nextBal,
+            DataMovimento: now,
+            CriadoPor: profile.Email || "",
+            Status: "Aplicado",
+          })
+          .catch(() => {});
+      }
       await audit("Atualizar funcionário", "Funcionarios", id, {
         before: current,
         after: saved,
       });
       return success(saved, "Funcionário atualizado.");
+    },
+
+    async getEmployeeLeaveBalanceDetails(args) {
+      const profile = await runtime.requireProfile();
+      const values = dropClientToken(args);
+      const payload = values[0];
+      const requestedId =
+        typeof payload === "string"
+          ? payload
+          : String(
+              payload?.funcionarioId ||
+                payload?.FuncionarioID ||
+                profile.FuncionarioID ||
+                "",
+            ).trim();
+      assert(requestedId, "Funcionário não informado.");
+      const employee = await runtime.getById("Funcionarios", requestedId);
+      assert(employee, "Funcionário não encontrado.");
+      scopeRecord(profile, employee);
+      const [movements, timeOff] = await Promise.all([
+        runtime.list("MovimentosSaldoFolgas", { profile }).catch(() => []),
+        runtime.list("Folgas", { profile }).catch(() => []),
+      ]);
+      const details = buildEmployeeLeaveBalanceDetails({
+        employee,
+        movements,
+        timeOff: (timeOff || []).filter(
+          (row) => String(row?.FuncionarioID || "") === String(employee.FuncionarioID),
+        ),
+      });
+      return success(details, "Extrato de folgas carregado.");
     },
 
     async disableEmployee(args) {
@@ -2581,6 +2981,7 @@ export function createBaseHandlers() {
                 AuthUID: createdUid,
                 Email: saved.Email,
                 Perfil: saved.Perfil,
+                ...(employee.DataCriacao ? {} : { DataCriacao: saved.DataCriacao }),
               });
             }
           } catch (error) {

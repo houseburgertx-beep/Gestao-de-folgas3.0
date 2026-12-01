@@ -103,6 +103,7 @@
     users: "getUsers",
     createUser: "createUser",
     updateUser: "updateUser",
+    leaveBalanceDetails: "getEmployeeLeaveBalanceDetails",
     calendarPdf: "exportCalendarToPdf",
     reportCsv: "exportReportToCsv",
     reportPdf: "exportReportToPdf",
@@ -1321,6 +1322,26 @@
     ["dashboardNewTimeOff", "newTimeOffBtn", "calendarNewBtn"].forEach(
       (id) => { if ($("#" + id)) $("#" + id).onclick = () => editTimeOff(); },
     );
+    if ($("#timeOffRequesterBalanceEye")) {
+      $("#timeOffRequesterBalanceEye").onclick = () => {
+        const ownEmpId = val(state.user, "FuncionarioID", "funcionarioId") || "";
+        openLeaveBalanceDetailsDialog(ownEmpId);
+      };
+    }
+    document.querySelectorAll("[data-leave-balance-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.leaveBalanceTab || "active";
+        LEAVE_BALANCE_ACTIVE_TAB_ = tab;
+        document.querySelectorAll("[data-leave-balance-tab]").forEach((b) => {
+          const active = b.dataset.leaveBalanceTab === tab;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        if (LEAVE_BALANCE_LAST_DETAILS_) {
+          renderLeaveBalanceDetails_(LEAVE_BALANCE_LAST_DETAILS_, tab);
+        }
+      });
+    });
     if ($("#newEmployeeBtn")) $("#newEmployeeBtn").onclick = () => editEmployee();
     if ($("#newStoreBtn")) $("#newStoreBtn").onclick = () => editStore();
     if ($("#newHolidayBtn")) $("#newHolidayBtn").onclick = () => editHoliday();
@@ -5052,7 +5073,7 @@
             <td data-label="Unidade">${esc(val(x, "NomeLoja", "nomeLoja"))}</td>
             <td data-label="Cargo">${esc(val(x, "Cargo", "cargo") || "—")}</td>
             <td data-label="Perfil">${esc(val(x, "Perfil", "perfil"))}</td>
-            <td data-label="Folgas extras" style="text-align: center;"><b>${esc(val(x, "SaldoFolgas", "saldoFolgas") || 0)}</b></td>
+            <td data-label="Folgas extras" style="text-align: center;"><div class="leave-balance-cell"><b>${esc(val(x, "SaldoFolgas", "saldoFolgas") || 0)}</b><button type="button" class="leave-balance-eye-btn" data-action="view-leave-balance" data-id="${esc(id)}" title="Ver origem das folgas extras" aria-label="Ver origem das folgas extras de ${esc(empName)}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></div></td>
             <td data-label="Folga fixa">${esc(fixed)}</td>
             <td data-label="Situação"><div class="status-cell-wrap">${badge(active ? "Ativo" : "Inativo")}${onbBadge}${googleIcon}${privacyBadge}</div></td>
             <td data-label="Ações" class="employee-actions-cell">
@@ -5068,6 +5089,115 @@
         .join("") || empty(8);
   }
   window.__GESTAO_RENDER_EMPLOYEES__ = renderEmployees;
+
+  let LEAVE_BALANCE_ACTIVE_TAB_ = "active";
+  let LEAVE_BALANCE_LAST_DETAILS_ = null;
+  function formatLeaveUnits_(value, signed = false) {
+    const num = Math.round(Number(value || 0) * 100) / 100;
+    const text = Number.isInteger(num) ? String(num) : String(num).replace(".", ",");
+    if (!signed) return text;
+    return num > 0 ? `+${text}` : text;
+  }
+  function renderLeaveBalanceDetails_(details, tab = "active") {
+    const listEl = $("#leaveBalanceList");
+    if (!listEl || !details) return;
+    const currentBal = Number(details.currentBalance || 0);
+    if ($("#leaveBalanceDialogTitle")) {
+      $("#leaveBalanceDialogTitle").textContent = details.employeeName || "Origem das folgas";
+    }
+    if ($("#leaveBalanceDialogSubtitle")) {
+      $("#leaveBalanceDialogSubtitle").textContent = details.storeName
+        ? `${details.storeName} · Detalhamento de cada folga extra`
+        : "Detalhamento de cada folga extra";
+    }
+    if ($("#leaveBalanceTotalValue")) {
+      $("#leaveBalanceTotalValue").textContent = `${formatLeaveUnits_(currentBal)} ${Math.abs(currentBal) === 1 ? "folga" : "folgas"}`;
+    }
+    if ($("#leaveBalanceCreditedValue")) {
+      $("#leaveBalanceCreditedValue").textContent = formatLeaveUnits_(details.totalCredited || 0, true);
+    }
+    if ($("#leaveBalanceUsedValue")) {
+      const used = Number(details.totalUsed || 0);
+      $("#leaveBalanceUsedValue").textContent = used > 0 ? `-${formatLeaveUnits_(used)}` : "0";
+    }
+    const items = tab === "history" ? arr(details.history) : arr(details.activeLeaves);
+    if (!items.length) {
+      listEl.innerHTML = `<p class="leave-balance-empty">${
+        tab === "history"
+          ? "Nenhuma movimentação de folga extra registrada até o momento."
+          : currentBal <= 0
+            ? "Nenhuma folga extra disponível no saldo atual."
+            : "Sem detalhamento individual disponível."
+      }</p>`;
+      return;
+    }
+    listEl.innerHTML = items
+      .map((item) => {
+        const isHistory = tab === "history";
+        const amount = isHistory ? Number(item.delta || 0) : Number(item.units || 0);
+        const pillClass =
+          item.category === "legacy"
+            ? "is-legacy"
+            : amount < 0
+              ? "is-debit"
+              : "is-credit";
+        const pillLabel = isHistory
+          ? formatLeaveUnits_(amount, true)
+          : `${formatLeaveUnits_(amount)}x`;
+        const dateStr = item.date ? dateBR(item.date) : "";
+        const actorStr = item.actor ? `Por ${String(item.actor).split("@")[0]}` : "";
+        const metaParts = [dateStr, actorStr].filter(Boolean).join(" · ");
+        return `<div class="leave-balance-item">
+          <span class="leave-balance-pill ${pillClass}">${esc(pillLabel)}</span>
+          <div class="leave-balance-item-body">
+            <strong>${esc(item.title || "Folga extra")}</strong>
+            ${item.detail ? `<p>${esc(item.detail)}</p>` : ""}
+            ${metaParts ? `<div class="leave-balance-item-meta">${esc(metaParts)}</div>` : ""}
+          </div>
+        </div>`;
+      })
+      .join("");
+  }
+  async function openLeaveBalanceDetailsDialog(employeeId) {
+    const targetId = String(employeeId || val(state.user, "FuncionarioID", "funcionarioId") || "").trim();
+    if (!targetId) {
+      return toast("Colaborador sem vínculo de folgas extras.", true);
+    }
+    const localEmp = arr(state.employees).find((e) => String(idOf(e, "Funcionario")) === targetId);
+    LEAVE_BALANCE_ACTIVE_TAB_ = "active";
+    LEAVE_BALANCE_LAST_DETAILS_ = null;
+    document.querySelectorAll("[data-leave-balance-tab]").forEach((b) => {
+      const active = b.dataset.leaveBalanceTab === "active";
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if ($("#leaveBalanceDialogTitle")) {
+      $("#leaveBalanceDialogTitle").textContent = val(localEmp, "Nome", "nome") || "Origem das folgas";
+    }
+    if ($("#leaveBalanceDialogSubtitle")) {
+      $("#leaveBalanceDialogSubtitle").textContent = val(localEmp, "NomeLoja", "nomeLoja") || "Carregando detalhamento…";
+    }
+    if ($("#leaveBalanceTotalValue")) {
+      const bal = val(localEmp, "SaldoFolgas", "saldoFolgas");
+      $("#leaveBalanceTotalValue").textContent = bal !== undefined && bal !== null ? `${formatLeaveUnits_(bal)} ${Number(bal) === 1 ? "folga" : "folgas"}` : "—";
+    }
+    if ($("#leaveBalanceCreditedValue")) $("#leaveBalanceCreditedValue").textContent = "—";
+    if ($("#leaveBalanceUsedValue")) $("#leaveBalanceUsedValue").textContent = "—";
+    if ($("#leaveBalanceList")) {
+      $("#leaveBalanceList").innerHTML = `<p class="leave-balance-empty">Carregando origem de cada folga…</p>`;
+    }
+    openDialog("leaveBalanceDetailsDialog");
+    try {
+      const details = await call(FN.leaveBalanceDetails, sessionToken(), { funcionarioId: targetId });
+      LEAVE_BALANCE_LAST_DETAILS_ = details;
+      renderLeaveBalanceDetails_(details, LEAVE_BALANCE_ACTIVE_TAB_);
+    } catch (error) {
+      if ($("#leaveBalanceList")) {
+        $("#leaveBalanceList").innerHTML = `<p class="leave-balance-empty">${esc(error?.message || "Não foi possível carregar o extrato de folgas.")}</p>`;
+      }
+    }
+  }
+  window.openLeaveBalanceDetailsDialog = openLeaveBalanceDetailsDialog;
 
   function closeEmployeeActionDropdown() {
     const existing = document.getElementById("employeeActionDropdown");
@@ -5884,6 +6014,7 @@
     $("#employeeAdmission").value = iso(val(x, "DataAdmissao", "dataAdmissao"));
     $("#employeeContract").value = val(x, "TipoContrato", "tipoContrato");
     $("#employeeBalance").value = val(x, "SaldoFolgas", "saldoFolgas") || 0;
+    if ($("#employeeBalanceReason")) $("#employeeBalanceReason").value = "";
     $("#employeeFixedDay1").value = val(
       x,
       "DiaFolgaPreferencial",
@@ -6097,6 +6228,7 @@
       DataAdmissao: $("#employeeAdmission").value,
       TipoContrato: $("#employeeContract").value,
       SaldoFolgas: Number($("#employeeBalance").value || 0),
+      MotivoSaldoFolgas: String($("#employeeBalanceReason")?.value || "").trim(),
       DiaFolgaPreferencial: $("#employeeFixedDay1").value,
       SegundoDiaFolgaPreferencial: "",
       Ativo: $("#employeeActive").checked,
@@ -6834,6 +6966,7 @@
       openDialog("cancelDialog");
     }
     if (a === "edit-employee") editEmployee(id);
+    if (a === "view-leave-balance") openLeaveBalanceDetailsDialog(id);
     if (a === "edit-store") editStore(id);
     if (a === "edit-holiday") editHoliday(id);
     if (a === "edit-access") editAccess(id);

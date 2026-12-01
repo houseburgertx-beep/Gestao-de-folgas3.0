@@ -23,7 +23,18 @@
         </div>
         <div class="requester-balance-box">
           <small>Disponível</small>
-          <strong id="timeOffRequesterBalance">—</strong>
+          <div class="leave-balance-inline">
+            <strong id="timeOffRequesterBalance">—</strong>
+            <button
+              type="button"
+              id="timeOffRequesterBalanceEye"
+              class="leave-balance-eye-btn"
+              title="Ver origem das folgas extras"
+              aria-label="Ver origem das folgas extras"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -293,7 +304,14 @@
           >Saldo de folgas<input
             id="employeeBalance"
             type="number"
+            step="0.5"
             value="0" /></label
+        ><label
+          >Motivo do saldo/ajuste (opcional)<input
+            id="employeeBalanceReason"
+            type="text"
+            maxlength="140"
+            placeholder="Ex.: Cobertura de domingo, feriado trabalhado…" /></label
         ><label
           >Folga fixa<select id="employeeFixedDay1">
             <option value="">Nenhuma</option>
@@ -1851,6 +1869,40 @@
   <div class="dialog-actions" style="padding: 12px 20px calc(14px + env(safe-area-inset-bottom, 12px)); border-top: 1px solid var(--line, #e2e8f0); background: var(--surface); display: flex; justify-content: flex-end; gap: 10px;">
     <button type="button" class="btn btn-secondary" data-close="operationalNoticeDialog">Fechar</button>
     <button type="button" id="operationalNoticeAckBtn" class="btn btn-primary" style="min-width: 160px;">Confirmar Ciência</button>
+  </div>
+</dialog>
+
+<!-- Modal Minimalista: Extrato e Origem das Folgas Extras -->
+<dialog id="leaveBalanceDetailsDialog" class="leave-balance-dialog">
+  <div class="dialog-head">
+    <div>
+      <span class="eyebrow">EXTRATO DE FOLGAS EXTRAS</span>
+      <h3 id="leaveBalanceDialogTitle">Origem das folgas</h3>
+      <small id="leaveBalanceDialogSubtitle" class="leave-balance-subtitle"></small>
+    </div>
+    <button type="button" class="icon-btn" data-close="leaveBalanceDetailsDialog" aria-label="Fechar">✕</button>
+  </div>
+  <div class="dialog-body">
+    <div class="leave-balance-summary" id="leaveBalanceSummary">
+      <div class="leave-balance-summary-main">
+        <span>Disponíveis agora</span>
+        <strong id="leaveBalanceTotalValue">—</strong>
+      </div>
+      <div class="leave-balance-summary-meta">
+        <span><small>Recebidas</small><b id="leaveBalanceCreditedValue">—</b></span>
+        <span><small>Utilizadas</small><b id="leaveBalanceUsedValue">—</b></span>
+      </div>
+    </div>
+    <div class="leave-balance-tabs" role="tablist" aria-label="Visão das folgas extras">
+      <button type="button" class="leave-balance-tab active" data-leave-balance-tab="active" role="tab" aria-selected="true">Composição atual</button>
+      <button type="button" class="leave-balance-tab" data-leave-balance-tab="history" role="tab" aria-selected="false">Histórico completo</button>
+    </div>
+    <div id="leaveBalanceList" class="leave-balance-list" aria-live="polite">
+      <p class="leave-balance-empty">Carregando origem das folgas…</p>
+    </div>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" class="btn btn-secondary" data-close="leaveBalanceDetailsDialog">Fechar</button>
   </div>
 </dialog>
 
