@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Jornada" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="manifest" href="./manifest.webmanifest?v=6.17.13" />
+    <link rel="manifest" href="./manifest.webmanifest?v=6.18.0" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/app-icon-192.png" />
     <link
       rel="apple-touch-icon"
@@ -36,9 +36,9 @@
     <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
     <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@200,300,400,500,600,700&display=swap" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Manrope:wght@200..800&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap" />
-    <meta name="app-version" content="6.17.13-firebase-github" />
+    <meta name="app-version" content="6.18.0-firebase-github" />
     <title>Gestão de Folgas</title>
-    <link rel="stylesheet" href="./generated/legacy-styles-9bc738803090.css">
+    <link rel="stylesheet" href="./generated/legacy-styles-4563c2baa790.css">
   </head>
   <body>
     <div id="loadingOverlay" class="loading-overlay">
@@ -582,6 +582,8 @@
                   <option value="">Todos os funcionários</option></select
                 ><button id="calendarWhatsAppBtn" class="btn btn-secondary" style="color:#25D366; font-weight:600"><span class="material-symbols-rounded" style="font-size:18px;vertical-align:middle;margin-right:4px;">chat</span>WhatsApp</button><button id="calendarPdfBtn" class="btn btn-secondary">
                   ⇩ PDF</button
+                ><button id="calendarProvisionalBtn" class="btn btn-secondary permission-manager" type="button" title="Mudar provisoriamente uma das 2 folgas fixas sem descontar saldo">
+                  ⇄ Ajuste provisório 5x2</button
                 ><button id="calendarNewBtn" class="btn btn-primary">
                   ＋ Nova folga
                 </button>
@@ -601,7 +603,7 @@
                 <div class="legend">
                   <span><i class="dot purple"></i>Aprovada</span
                   ><span><i class="dot amber"></i>Pendente</span
-                  ><span><i class="dot blue"></i>Folga fixa</span
+                  ><span><i class="dot blue"></i>Folga fixa (5x2)</span
                   ><span><i class="dot red"></i>Conflito</span>
                 </div>
                 <hr />
@@ -614,8 +616,8 @@
           <section id="view-timeoff" class="view">
             <div class="section-toolbar">
               <div>
-                <span class="eyebrow">REGISTOS</span>
-                <h2>Folgas</h2>
+                <span class="eyebrow">REGISTOS · ESCALA 5X2</span>
+                <h2>Folgas <span class="scale-5x2-pill">5x2</span></h2>
               </div>
               <div class="toolbar-actions">
                 <input
@@ -630,6 +632,9 @@
                   <option>Cancelada</option></select
                 ><button id="timeOffRefreshBtn" class="btn btn-secondary" type="button" title="Atualizar dados agora" aria-label="Atualizar folgas">
                   ↻ Atualizar
+                </button
+                ><button id="timeOffProvisionalBtn" class="btn btn-secondary permission-manager" type="button" title="Mudar provisoriamente uma das 2 folgas fixas da semana sem descontar saldo">
+                  ⇄ Ajuste provisório 5x2
                 </button
                 ><button id="timeOffSwapBtn" class="btn btn-secondary" type="button" title="Trocar folga com colega">
                   ⇄ Trocar folga
@@ -1432,9 +1437,9 @@
           <section id="view-scheduler" class="view">
             <div class="section-toolbar">
               <div>
-                <span class="eyebrow">AUTOMAÇÃO</span>
+                <span class="eyebrow">AUTOMAÇÃO · ESCALA 5X2</span>
                 <h2>Geração automática</h2>
-                <p>Distribua folgas conforme saldo, dias fixos e capacidade.</p>
+                <p>Distribua folgas conforme escala 5x2 (2 folgas fixas semanais), saldo e capacidade.</p>
               </div>
             </div>
             <div class="scheduler-grid">
@@ -1575,8 +1580,8 @@
           <section id="view-employees" class="view">
             <div class="section-toolbar">
               <div>
-                <span class="eyebrow">NOSSA EQUIPE</span>
-                <h2>Funcionários</h2>
+                <span class="eyebrow">NOSSA EQUIPE · ESCALA 5X2</span>
+                <h2>Funcionários <span class="scale-5x2-pill">5x2</span></h2>
               </div>
               <div class="toolbar-actions">
                 <input
@@ -1600,7 +1605,7 @@
                       <th style="min-width: 120px;">Cargo</th>
                       <th style="min-width: 100px;">Perfil</th>
                       <th style="width: 65px; text-align: center;">Saldo</th>
-                      <th style="min-width: 110px;">Folgas fixas</th>
+                      <th style="min-width: 140px;">Folgas fixas (5x2)</th>
                       <th style="min-width: 160px;">Status</th>
                       <th class="col-actions" style="min-width: 110px; width: 110px; text-align: right;">Ações</th>
                     </tr>
@@ -4858,7 +4863,7 @@
   }, true);
 </script>
 <!-- PDF.js (./vendor/pdfjs/pdf.min.js) is loaded on demand by documents.js. -->
-<script type="module" src="./src/main.js?v=6.17.13"></script>
-<script defer src="./generated/legacy-client-1dbceed2f1ca.js"></script>
+<script type="module" src="./src/main.js?v=6.18.0"></script>
+<script defer src="./generated/legacy-client-1bd4bea95817.js"></script>
   </body>
 </html>

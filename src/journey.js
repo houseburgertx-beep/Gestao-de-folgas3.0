@@ -422,6 +422,8 @@ function renderSchedule() {
    const dayNum=dObj.toLocaleDateString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit'});
    const isToday=day===today;
    const shifts=employees.map(p=>({p,s:scheduleForDay(list(data.schedules),p.FuncionarioID,day)})).filter(({p,s})=>s&&workday(p,s,day,list(data.timeOff))).sort((a,b)=>String(a.s.HoraEntrada).localeCompare(String(b.s.HoraEntrada)));
+   const workingIds=new Set(shifts.map(({p})=>String(p.FuncionarioID)));
+   const offPeople=employees.filter(p=>!workingIds.has(String(p.FuncionarioID)));
    return `<article class="j-card j-cal-col ${isToday?'j-is-today':''}">
     <header class="j-cal-col-head">
      <div class="j-cal-col-date">
@@ -431,6 +433,7 @@ function renderSchedule() {
      ${isToday?'<span class="j-cal-today-pill">Hoje</span>':''}
      <span class="j-cal-headcount ${shifts.length?'has-staff':'empty'}">${shifts.length} ${shifts.length===1?'escalado':'escalados'}</span>
     </header>
+    ${offPeople.length?`<div class="j-cal-off-strip"><span>De folga (${offPeople.length}):</span> ${esc(offPeople.map(p=>String(p.Nome||'').split(' ')[0]).join(', '))}</div>`:''}
     <div class="j-cal-shifts-container">
      ${shifts.map(({p,s})=>`
       <div class="j-shift j-cal-shift-item">
@@ -483,6 +486,8 @@ function renderSchedule() {
   const isToday=day===today;
   const dObj=new Date(`${day}T12:00:00Z`);
   const shifts=employees.map(p=>({p,s:scheduleForDay(list(data.schedules),p.FuncionarioID,day)})).filter(({p,s})=>s&&workday(p,s,day,list(data.timeOff))).sort((a,b)=>String(a.s.HoraEntrada).localeCompare(String(b.s.HoraEntrada)));
+  const workingIds=new Set(shifts.map(({p})=>String(p.FuncionarioID)));
+  const offPeople=employees.filter(p=>!workingIds.has(String(p.FuncionarioID)));
   content=`<div class="j-cal-day-container">
    <div class="j-cal-day-banner">
     <div>
@@ -491,6 +496,7 @@ function renderSchedule() {
     </div>
     <span class="j-cal-headcount ${shifts.length?'has-staff':'empty'}">${shifts.length} ${shifts.length===1?'colaborador escalado':'colaboradores escalados'}</span>
    </div>
+   ${offPeople.length?`<div class="j-cal-off-strip"><span>De folga 5x2 (${offPeople.length}):</span> ${esc(offPeople.map(p=>p.Nome).join(', '))}</div>`:''}
    <div class="j-cal-day-list">
     ${shifts.map(({p,s})=>`
      <article class="j-card j-cal-day-card ${isToday?'j-is-today':''}">
@@ -509,7 +515,7 @@ function renderSchedule() {
   </div>`;
  }
 
- $('#journeySchedule').innerHTML=`<div class="j-page-head"><div><span class="eyebrow">SEU PRÓXIMO PASSO</span><h2>Escala</h2><p>Jornadas cadastradas e folgas aprovadas</p></div>${unitSelect()}</div>${storeBanner}${storeSummary}<div class="j-cal-controls-bar"><div class="j-chips" role="tablist" aria-label="Modo de visualização">${['dia','semana','mês'].map(k=>`<button type="button" data-j-mode="${k}" aria-pressed="${mode===k}">${k}</button>`).join('')}</div><div class="w-date-nav"><button type="button" class="btn btn-secondary" data-j-period="-1" aria-label="Período anterior">←</button><button type="button" class="btn btn-ghost" data-j-period="today">Hoje</button><strong>${esc(periodLabel)}</strong><button type="button" class="btn btn-secondary" data-j-period="1" aria-label="Próximo período">→</button></div></div><div class="j-schedule-grid">${content}</div><button class="btn btn-secondary" data-view-target="calendar">Consultar e gerenciar folgas →</button>`;
+ $('#journeySchedule').innerHTML=`<div class="j-page-head"><div><span class="eyebrow">ESCALA 5X2</span><h2>Escala <span class="scale-5x2-pill">5x2</span></h2><p>2 folgas fixas semanais com ajuste provisório e jornadas individuais</p></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${data.manager?`<button type="button" class="btn btn-secondary" data-j-provisional-swap>⇄ Ajuste provisório 5x2</button>`:''}${unitSelect()}</div></div>${storeBanner}${storeSummary}<div class="j-cal-controls-bar"><div class="j-chips" role="tablist" aria-label="Modo de visualização">${['dia','semana','mês'].map(k=>`<button type="button" data-j-mode="${k}" aria-pressed="${mode===k}">${k}</button>`).join('')}</div><div class="w-date-nav"><button type="button" class="btn btn-secondary" data-j-period="-1" aria-label="Período anterior">←</button><button type="button" class="btn btn-ghost" data-j-period="today">Hoje</button><strong>${esc(periodLabel)}</strong><button type="button" class="btn btn-secondary" data-j-period="1" aria-label="Próximo período">→</button></div></div><div class="j-schedule-grid">${content}</div><button class="btn btn-secondary" data-view-target="calendar">Consultar e gerenciar folgas →</button>`;
 }
 
 let journeyDirty = false;
@@ -583,6 +589,7 @@ document.addEventListener('click',e=>{
     }
     return;
   }
+  if(e.target.closest('[data-j-provisional-swap]')){window.openProvisionalFixedSwapDialog_?.();return;}
   if(e.target.closest('[data-j-manage-recognitions]')){window.openRecognitionPanel_?.();return;}
   const notifyRec=e.target.closest('[data-j-notify-recognition]');
   if(notifyRec) window.notifyEmployeeRecognition_?.(notifyRec.dataset.jNotifyRecognition);

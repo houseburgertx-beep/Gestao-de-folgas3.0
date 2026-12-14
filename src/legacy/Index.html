@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Jornada" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="manifest" href="./manifest.webmanifest?v=6.17.13" />
+    <link rel="manifest" href="./manifest.webmanifest?v=6.18.0" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/app-icon-192.png" />
     <link
       rel="apple-touch-icon"
@@ -588,6 +588,8 @@
                   <option value="">Todos os funcionários</option></select
                 ><button id="calendarWhatsAppBtn" class="btn btn-secondary" style="color:#25D366; font-weight:600"><span class="material-symbols-rounded" style="font-size:18px;vertical-align:middle;margin-right:4px;">chat</span>WhatsApp</button><button id="calendarPdfBtn" class="btn btn-secondary">
                   ⇩ PDF</button
+                ><button id="calendarProvisionalBtn" class="btn btn-secondary permission-manager" type="button" title="Mudar provisoriamente uma das 2 folgas fixas sem descontar saldo">
+                  ⇄ Ajuste provisório 5x2</button
                 ><button id="calendarNewBtn" class="btn btn-primary">
                   ＋ Nova folga
                 </button>
@@ -607,7 +609,7 @@
                 <div class="legend">
                   <span><i class="dot purple"></i>Aprovada</span
                   ><span><i class="dot amber"></i>Pendente</span
-                  ><span><i class="dot blue"></i>Folga fixa</span
+                  ><span><i class="dot blue"></i>Folga fixa (5x2)</span
                   ><span><i class="dot red"></i>Conflito</span>
                 </div>
                 <hr />
@@ -620,8 +622,8 @@
           <section id="view-timeoff" class="view">
             <div class="section-toolbar">
               <div>
-                <span class="eyebrow">REGISTOS</span>
-                <h2>Folgas</h2>
+                <span class="eyebrow">REGISTOS · ESCALA 5X2</span>
+                <h2>Folgas <span class="scale-5x2-pill">5x2</span></h2>
               </div>
               <div class="toolbar-actions">
                 <input
@@ -636,6 +638,9 @@
                   <option>Cancelada</option></select
                 ><button id="timeOffRefreshBtn" class="btn btn-secondary" type="button" title="Atualizar dados agora" aria-label="Atualizar folgas">
                   ↻ Atualizar
+                </button
+                ><button id="timeOffProvisionalBtn" class="btn btn-secondary permission-manager" type="button" title="Mudar provisoriamente uma das 2 folgas fixas da semana sem descontar saldo">
+                  ⇄ Ajuste provisório 5x2
                 </button
                 ><button id="timeOffSwapBtn" class="btn btn-secondary" type="button" title="Trocar folga com colega">
                   ⇄ Trocar folga
@@ -1438,9 +1443,9 @@
           <section id="view-scheduler" class="view">
             <div class="section-toolbar">
               <div>
-                <span class="eyebrow">AUTOMAÇÃO</span>
+                <span class="eyebrow">AUTOMAÇÃO · ESCALA 5X2</span>
                 <h2>Geração automática</h2>
-                <p>Distribua folgas conforme saldo, dias fixos e capacidade.</p>
+                <p>Distribua folgas conforme escala 5x2 (2 folgas fixas semanais), saldo e capacidade.</p>
               </div>
             </div>
             <div class="scheduler-grid">
@@ -1581,8 +1586,8 @@
           <section id="view-employees" class="view">
             <div class="section-toolbar">
               <div>
-                <span class="eyebrow">NOSSA EQUIPE</span>
-                <h2>Funcionários</h2>
+                <span class="eyebrow">NOSSA EQUIPE · ESCALA 5X2</span>
+                <h2>Funcionários <span class="scale-5x2-pill">5x2</span></h2>
               </div>
               <div class="toolbar-actions">
                 <input
@@ -1606,7 +1611,7 @@
                       <th style="min-width: 120px;">Cargo</th>
                       <th style="min-width: 100px;">Perfil</th>
                       <th style="width: 65px; text-align: center;">Saldo</th>
-                      <th style="min-width: 110px;">Folgas fixas</th>
+                      <th style="min-width: 140px;">Folgas fixas (5x2)</th>
                       <th style="min-width: 160px;">Status</th>
                       <th class="col-actions" style="min-width: 110px; width: 110px; text-align: right;">Ações</th>
                     </tr>

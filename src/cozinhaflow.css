@@ -7544,4 +7544,71 @@ body #clockSelfieDialog .dialog-actions div.hidden {
 }
 .employee-balance-mobile-tag {
   margin-top: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scale-5x2-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+  background: rgba(64, 119, 186, 0.12);
+  color: var(--primary, #2b5c99);
+  border: 1px solid rgba(64, 119, 186, 0.24);
+}
+.scale-5x2-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+  background: rgba(64, 119, 186, 0.1);
+  color: var(--primary, #2b5c99);
+  border: 1px solid rgba(64, 119, 186, 0.2);
+  cursor: pointer;
+}
+.scale-5x2-tag.is-incomplete {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.scale-5x2-self-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted, #64748b);
+}
+.provisional-swap-pill {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+.j-cal-off-strip {
+  margin: 0 0 10px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.35;
+  background: rgba(100, 116, 139, 0.08);
+  color: var(--muted, #475569);
+  border: 1px solid rgba(100, 116, 139, 0.16);
+}
+.j-cal-off-strip span {
+  font-weight: 700;
+  color: var(--text, #1e293b);
 }

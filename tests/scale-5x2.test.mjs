@@ -104,10 +104,13 @@ test("Escala 5x2: reminder-policy respeita 2 folgas fixas, fallback 5x2 e troca 
   assert.equal(workday({ FuncionarioID: "emp-fallback" }, {}, "2026-12-18", []), true); // Sexta
 });
 
-test("Escala 5x2: UI e Scripts preservam 2ª folga fixa e substituição provisória", async () => {
-  const [dialogsHtml, scriptsHtml] = await Promise.all([
+test("Escala 5x2: UI e Scripts preservam 2ª folga fixa, versão 6.18.0 e atalhos provisórios visíveis", async () => {
+  const [dialogsHtml, scriptsHtml, indexHtml, pwaJs, swJs] = await Promise.all([
     readFile(new URL("../src/legacy/Dialogs.html", import.meta.url), "utf8"),
     readFile(new URL("../src/legacy/Scripts.html", import.meta.url), "utf8"),
+    readFile(new URL("../src/legacy/Index.html", import.meta.url), "utf8"),
+    readFile(new URL("../src/pwa.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/sw.js", import.meta.url), "utf8"),
   ]);
 
   assert.match(dialogsHtml, /id="employeeFixedDay1"/);
@@ -117,6 +120,12 @@ test("Escala 5x2: UI e Scripts preservam 2ª folga fixa e substituição provis�
   assert.match(scriptsHtml, /SegundoDiaFolgaPreferencial:\s*\$\("#employeeFixedDay2"\)\?\.value \|\| ""/);
   assert.match(scriptsHtml, /FolgaFixaSubstituidaData:/);
   assert.match(scriptsHtml, /syncEmployeeWorkDaysFromFixedOffs_/);
+  assert.match(scriptsHtml, /openProvisionalFixedSwapDialog_/);
+  assert.match(indexHtml, /id="timeOffProvisionalBtn"/);
+  assert.match(indexHtml, /id="calendarProvisionalBtn"/);
+  assert.match(indexHtml, /Folgas fixas \(5x2\)/);
+  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.0"/);
+  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.0"/);
 });
 
 test("Escala 5x2: HR Adapter e Copiloto expõem ambas as folgas fixas e política 5x2", () => {

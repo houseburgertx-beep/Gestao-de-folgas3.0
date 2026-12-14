@@ -1322,6 +1322,9 @@
     ["dashboardNewTimeOff", "newTimeOffBtn", "calendarNewBtn"].forEach(
       (id) => { if ($("#" + id)) $("#" + id).onclick = () => editTimeOff(); },
     );
+    ["timeOffProvisionalBtn", "calendarProvisionalBtn"].forEach(
+      (id) => { if ($("#" + id)) $("#" + id).onclick = () => openProvisionalFixedSwapDialog_(); },
+    );
     if ($("#timeOffRequesterBalanceEye")) {
       $("#timeOffRequesterBalanceEye").onclick = () => {
         const ownEmpId = val(state.user, "FuncionarioID", "funcionarioId") || "";
@@ -4539,6 +4542,32 @@
     return TIME_OFF_REFRESH_PROMISE_;
   }
 
+  function shortWeekdayTag_(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    const norm = raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const map = [
+      ["dom", "Dom"],
+      ["seg", "Seg"],
+      ["ter", "Ter"],
+      ["qua", "Qua"],
+      ["qui", "Qui"],
+      ["sex", "Sex"],
+      ["sab", "Sáb"],
+    ];
+    const hit = map.find(([prefix]) => norm.startsWith(prefix));
+    return hit ? hit[1] : raw.slice(0, 3);
+  }
+
+  function employeeFixedDaysList_(emp) {
+    return [
+      val(emp, "DiaFolgaPreferencial", "diaFolgaPreferencial"),
+      val(emp, "SegundoDiaFolgaPreferencial", "segundoDiaFolgaPreferencial"),
+    ]
+      .map((d) => String(d || "").trim())
+      .filter((d, idx, list) => d && list.indexOf(d) === idx);
+  }
+
   function renderTimeOffBalancesStrip_(query) {
     const strip = $("#timeOffBalancesStrip");
     if (!strip) return;
@@ -4553,11 +4582,13 @@
         return;
       }
       const bal = Number(val(me, "SaldoFolgas", "saldoFolgas") || 0);
+      const myFixed = employeeFixedDaysList_(me);
       strip.classList.remove("hidden");
       strip.innerHTML = `<div class="timeoff-balance-self">
         <div class="timeoff-balance-self-info">
           <span>Suas folgas extras disponíveis</span>
           <strong>${esc(formatLeaveUnits_(bal))} ${Math.abs(bal) === 1 ? "folga extra" : "folgas extras"}</strong>
+          <small class="scale-5x2-self-sub">Escala 5x2 · Folgas fixas: <b>${esc(myFixed.join(" e ") || "Não definidas")}</b></small>
         </div>
         <button type="button" class="leave-balance-eye-pill" data-action="view-leave-balance" data-id="${esc(ownId)}" aria-label="Ver origem das minhas folgas extras">
           ${eyeSvg}<span>Ver origem</span>
@@ -4575,8 +4606,8 @@
     }
     strip.classList.remove("hidden");
     strip.innerHTML = `<div class="timeoff-balances-head">
-      <span>Saldo de folgas extras da equipe</span>
-      <small>Toque no colaborador para ver a origem de cada folga</small>
+      <span>Saldo de folgas extras e folgas fixas 5x2</span>
+      <small>Toque no colaborador para ver a origem de cada folga extra</small>
     </div>
     <div class="timeoff-balances-chips">
       ${filtered.map((emp) => {
@@ -4584,8 +4615,15 @@
         const nome = String(val(emp, "Nome", "nome") || "Colaborador").trim();
         const shortName = nome.split(/\s+/).slice(0, 2).join(" ");
         const bal = Number(val(emp, "SaldoFolgas", "saldoFolgas") || 0);
+        const fixedList = employeeFixedDaysList_(emp);
+        const fixedTag = fixedList.length >= 2
+          ? `<em class="scale-5x2-tag">${esc(fixedList.map(shortWeekdayTag_).join("/"))}</em>`
+          : fixedList.length === 1
+            ? `<em class="scale-5x2-tag is-incomplete" title="Falta definir a 2ª folga fixa 5x2">${esc(shortWeekdayTag_(fixedList[0]))} + 2ª pend.</em>`
+            : `<em class="scale-5x2-tag is-incomplete">Sem 5x2</em>`;
         return `<button type="button" class="timeoff-balance-chip" data-action="view-leave-balance" data-id="${esc(eid)}" title="Ver origem das folgas de ${esc(nome)}">
           <span>${esc(shortName)}</span>
+          ${fixedTag}
           <b>${esc(formatLeaveUnits_(bal))}</b>
           ${eyeSvg}
         </button>`;
@@ -4619,7 +4657,11 @@
           const empEye = empId
             ? `<button type="button" class="leave-balance-eye-btn" data-action="view-leave-balance" data-id="${esc(empId)}" title="Ver origem das folgas extras" aria-label="Ver origem das folgas extras">${eyeSvg}</button>`
             : "";
-          return `<tr><td><div class="leave-balance-inline">${person(val(x, "NomeFuncionario", "nomeFuncionario"), val(x, "EmailFuncionario", "emailFuncionario"))}${empEye}</div></td><td>${esc(val(x, "NomeLoja", "nomeLoja"))}</td><td>${dateBR(val(x, "DataInicio", "dataInicio"))}${iso(val(x, "DataFim", "dataFim")) !== iso(val(x, "DataInicio", "dataInicio")) ? " → " + dateBR(val(x, "DataFim", "dataFim")) : ""}${reqAt ? `<div><span class="table-sub-date">Solicitado em ${esc(reqAt)}</span></div>` : ""}</td><td>${esc(val(x, "TipoFolga", "tipoFolga"))}</td><td>${esc(val(x, "Origem", "origem"))}</td><td>${badge(val(x, "Status", "status"))}</td><td>${actions}</td></tr>`;
+          const replacedFixed = iso(val(x, "FolgaFixaSubstituidaData", "folgaFixaSubstituidaData"));
+          const replacedBadge = replacedFixed
+            ? `<div><span class="provisional-swap-pill">Troca provisória 5x2 · trabalha ${esc(dateBR(replacedFixed))}</span></div>`
+            : "";
+          return `<tr><td><div class="leave-balance-inline">${person(val(x, "NomeFuncionario", "nomeFuncionario"), val(x, "EmailFuncionario", "emailFuncionario"))}${empEye}</div></td><td>${esc(val(x, "NomeLoja", "nomeLoja"))}</td><td>${dateBR(val(x, "DataInicio", "dataInicio"))}${iso(val(x, "DataFim", "dataFim")) !== iso(val(x, "DataInicio", "dataInicio")) ? " → " + dateBR(val(x, "DataFim", "dataFim")) : ""}${replacedBadge}${reqAt ? `<div><span class="table-sub-date">Solicitado em ${esc(reqAt)}</span></div>` : ""}</td><td>${esc(val(x, "TipoFolga", "tipoFolga"))}</td><td>${esc(val(x, "Origem", "origem"))}</td><td>${badge(val(x, "Status", "status"))}</td><td>${actions}</td></tr>`;
         })
         .join("") || empty(7);
   }
@@ -5076,14 +5118,9 @@
       rows
         .map((x) => {
           const id = idOf(x, "Funcionario"),
-            fixed =
-              [
-                val(x, "DiaFolgaPreferencial", "diaFolgaPreferencial"),
-                val(x, "SegundoDiaFolgaPreferencial", "segundoDiaFolgaPreferencial"),
-              ]
-                .map((d) => String(d || "").trim())
-                .filter((d, idx, arr) => d && arr.indexOf(d) === idx)
-                .join(" e ") || "—";
+            fixedList = employeeFixedDaysList_(x),
+            fixed = fixedList.join(" e ") || "—",
+            fixedIncomplete = bool(val(x, "Ativo", "ativo")) && fixedList.length < 2;
           const active = bool(val(x, "Ativo", "ativo"));
           const empName = val(x, "Nome", "nome") || "—";
           const empEmail = val(x, "Email", "email") || "";
@@ -5140,7 +5177,7 @@
                   </button>
                 </div>
                 ${empEmail ? `<div style="font-size: 11px; color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(empEmail)}</div>` : ""}
-                <div class="employee-balance-mobile-tag"><button type="button" class="leave-balance-eye-pill" data-action="view-leave-balance" data-id="${esc(id)}" title="Ver origem das folgas extras de ${esc(empName)}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>${esc(formatLeaveUnits_(val(x, "SaldoFolgas", "saldoFolgas") || 0))} ${Number(val(x, "SaldoFolgas", "saldoFolgas") || 0) === 1 ? "folga" : "folgas"}</span></button></div>
+                <div class="employee-balance-mobile-tag"><button type="button" class="leave-balance-eye-pill" data-action="view-leave-balance" data-id="${esc(id)}" title="Ver origem das folgas extras de ${esc(empName)}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>${esc(formatLeaveUnits_(val(x, "SaldoFolgas", "saldoFolgas") || 0))} ${Number(val(x, "SaldoFolgas", "saldoFolgas") || 0) === 1 ? "folga" : "folgas"}</span></button><button type="button" class="scale-5x2-tag${fixedIncomplete ? " is-incomplete" : ""}" data-action="edit-employee" data-id="${esc(id)}" title="Editar folgas fixas 5x2">${esc(fixedList.length >= 2 ? "5x2: " + fixedList.map(shortWeekdayTag_).join(" e ") : fixedList.length === 1 ? "5x2: " + shortWeekdayTag_(fixedList[0]) + " + definir 2ª" : "5x2: definir folgas")}</button></div>
                 ${debtTag}
               </div>
             </div>`;
@@ -5151,7 +5188,7 @@
             <td data-label="Cargo">${esc(val(x, "Cargo", "cargo") || "—")}</td>
             <td data-label="Perfil">${esc(val(x, "Perfil", "perfil"))}</td>
             <td data-label="Folgas extras" style="text-align: center;"><div class="leave-balance-cell"><b>${esc(val(x, "SaldoFolgas", "saldoFolgas") || 0)}</b><button type="button" class="leave-balance-eye-btn" data-action="view-leave-balance" data-id="${esc(id)}" title="Ver origem das folgas extras" aria-label="Ver origem das folgas extras de ${esc(empName)}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></div></td>
-            <td data-label="Folga fixa">${esc(fixed)}</td>
+            <td data-label="Folgas fixas (5x2)"><div>${esc(fixed)}</div>${fixedIncomplete ? `<span class="scale-5x2-tag is-incomplete" style="margin-top:3px;">${fixedList.length === 1 ? "Definir 2ª folga fixa" : "Definir 2 folgas fixas"}</span>` : ""}</td>
             <td data-label="Situação"><div class="status-cell-wrap">${badge(active ? "Ativo" : "Inativo")}${onbBadge}${googleIcon}${privacyBadge}</div></td>
             <td data-label="Ações" class="employee-actions-cell">
               <div class="row-actions" style="display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px;">
@@ -5956,6 +5993,32 @@
     $("#timeOffCalendar").disabled = employeeMode;
     openDialog("timeOffDialog");
   }
+  function openProvisionalFixedSwapDialog_(date = "") {
+    if (isEmployee() || isKitchenChief()) {
+      return editTimeOff("", date);
+    }
+    editTimeOff("", date);
+    if ($("#timeOffDialogTitle")) {
+      $("#timeOffDialogTitle").textContent = "Ajuste provisório de folga fixa (5x2)";
+    }
+    if ($("#timeOffEyebrow")) {
+      $("#timeOffEyebrow").textContent = "ESCALA PROVISÓRIA 5X2";
+    }
+    if ($("#timeOffType")) {
+      $("#timeOffType").value = "Folga semanal";
+    }
+    if ($("#timeOffImmediate")) {
+      $("#timeOffImmediate").checked = true;
+    }
+    if ($("#timeOffReason") && !$("#timeOffReason").value) {
+      $("#timeOffReason").placeholder = "Ex.: Ajuste provisório da escala semanal 5x2";
+    }
+    const replaceInput = $("#timeOffReplaceFixedDate");
+    if (replaceInput) {
+      setTimeout(() => replaceInput.focus(), 60);
+    }
+  }
+  window.openProvisionalFixedSwapDialog_ = openProvisionalFixedSwapDialog_;
   function timeOffPayload() {
     const single = $("#timeOffSingleDate") ? $("#timeOffSingleDate").value : "";
     const start = single;
