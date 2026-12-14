@@ -352,7 +352,7 @@ const calculateSuggestedExit = (sched, entryTimeOrDateTime) => {
     if (m) {
       const entryMins = Number(m[1]) * 60 + Number(m[2]);
       const dailyMinutes =
-        Number(sched?.CargaDiariaMinutos || 440) +
+        Number(sched?.CargaDiariaMinutos || 480) +
         Number(sched?.DuracaoIntervaloMinutos || 60);
       const exitMins = (entryMins + dailyMinutes) % 1440;
       const h = Math.floor(exitMins / 60);
@@ -422,12 +422,19 @@ export const isFixedOffForDate = (
       ),
     );
   if (!recurring) return false;
-  return !timeOffRecords.some(
+  return !isFixedOffReplacedOnDate(employee, dateKey, timeOffRecords);
+};
+
+const isFixedOffReplacedOnDate = (employee, dateKey, timeOffRecords = []) => {
+  if (!employee || !dateKey) return false;
+  const target = normalizedDateKey(dateKey);
+  if (!target) return false;
+  return (timeOffRecords || []).some(
     (item) =>
       String(item.FuncionarioID || "") ===
         String(employee.FuncionarioID || "") &&
       ["Aprovada", "Concluída"].includes(item.Status) &&
-      normalizedDateKey(item.FolgaFixaSubstituidaData) === dateKey,
+      normalizedDateKey(item.FolgaFixaSubstituidaData) === target,
   );
 };
 
@@ -453,7 +460,7 @@ const firstPunchDatesByEmployee = (records = []) => {
 };
 
 const workdayIndexes = (schedule) =>
-  String(schedule?.DiasTrabalho || "1,2,3,4,5,6")
+  String(schedule?.DiasTrabalho || "1,2,3,4,5")
     .split(/[,;|\s]+/)
     .map(Number)
     .filter((value) => Number.isInteger(value) && value >= 0 && value <= 7)
@@ -481,8 +488,17 @@ const fixedOffWeekdayIndexes = (employee) => {
     .filter((idx) => idx >= 0);
 };
 
-const isScheduledWorkday = (schedule, employee, weekday) => {
+const isScheduledWorkday = (
+  schedule,
+  employee,
+  weekday,
+  dateKey = "",
+  timeOffRecords = [],
+) => {
   if (!schedule) return false;
+  if (dateKey && isFixedOffReplacedOnDate(employee, dateKey, timeOffRecords)) {
+    return true;
+  }
   const fixedIndexes = fixedOffWeekdayIndexes(employee);
   if (fixedIndexes.length > 0) {
     return !fixedIndexes.includes(weekday);
@@ -496,12 +512,12 @@ const defaultScheduleFor = (employeeId, storeId = "", email = "") => ({
   EmailFuncionario: email,
   LojaID: storeId,
   TipoJornada: "Padrão",
-  CargaDiariaMinutos: 440,
-  CargaSemanalMinutos: 2640,
+  CargaDiariaMinutos: 480,
+  CargaSemanalMinutos: 2400,
   HoraEntrada: "08:00",
   HoraSaidaIntervalo: "12:00",
   HoraRetornoIntervalo: "13:00",
-  HoraSaida: "16:20",
+  HoraSaida: "17:00",
   DuracaoIntervaloMinutos: 60,
   DiasTrabalho: "0,1,2,3,4,5,6",
   ToleranciaMinutos: 15,
@@ -1054,6 +1070,8 @@ const accumulatedHourBalance = ({
         schedule,
         employee,
         weekday,
+        date,
+        employeeTimeOff,
       );
       if (
         !rows.length &&
@@ -1269,6 +1287,8 @@ async function clockContext(filters = {}) {
         schedule,
         employee,
         weekday,
+        dateKey,
+        employeeTimeOff,
       );
       if (
         !rows.length &&
@@ -1447,6 +1467,8 @@ async function quickClockContext() {
     schedule,
     employee,
     operationalWeekday,
+    operationalDay,
+    timeOff,
   );
   const metrics = dayMetrics(todayRecords, schedule, {
     expectedMinutes:
@@ -1541,7 +1563,7 @@ export function createClockHandlers() {
         HoraRetornoIntervalo: payload.horaRetornoIntervalo || "",
         HoraSaida: payload.horaSaida || "",
         DuracaoIntervaloMinutos: Number(payload.duracaoIntervaloMinutos || 0),
-        DiasTrabalho: payload.diasTrabalho || "1,2,3,4,5,6",
+        DiasTrabalho: payload.diasTrabalho || "1,2,3,4,5",
         ToleranciaMinutos: Number(payload.toleranciaMinutos || 0),
         BancoHorasAtivo: payload.bancoHorasAtivo !== false,
         Ativa: true,

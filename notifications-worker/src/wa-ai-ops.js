@@ -187,16 +187,29 @@ function clockToMinutes(value) {
 }
 
 function expectedMinutesFromSchedule(schedule) {
-  if (!schedule) return 440;
+  if (!schedule) return 480;
   const start = clockToMinutes(schedule.HoraEntrada || schedule.Entrada);
+  const firstExit = clockToMinutes(schedule.HoraSaidaIntervalo || schedule.SaidaIntervalo);
+  const secondEntry = clockToMinutes(schedule.HoraRetornoIntervalo || schedule.RetornoIntervalo);
   const end = clockToMinutes(schedule.HoraSaida || schedule.Saida);
+  if (
+    schedule.HorarioFlexivelDoisTurnos === true &&
+    start !== null &&
+    firstExit !== null &&
+    secondEntry !== null &&
+    end !== null
+  ) {
+    const firstPeriod = (firstExit - start + 1440) % 1440;
+    const secondPeriod = (end - secondEntry + 1440) % 1440;
+    if (firstPeriod > 0 && secondPeriod > 0) return firstPeriod + secondPeriod;
+  }
   const brk = Math.max(0, Number(schedule.DuracaoIntervaloMinutos || 0));
   if (start !== null && end !== null) {
     const gross = (end - start + 1440) % 1440;
     const net = gross - brk;
     if (net > 0) return net;
   }
-  return Number(schedule.CargaDiariaMinutos || 440) || 440;
+  return Number(schedule.CargaDiariaMinutos || 480) || 480;
 }
 
 export function computeRealHourBalance({

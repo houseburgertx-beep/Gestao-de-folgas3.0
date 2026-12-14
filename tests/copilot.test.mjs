@@ -549,9 +549,10 @@ test("Copiloto Model Config: getter e setter de modelo Gemini com validação", 
 
 test("PROMPT MESTRE & HR Adapter: Políticas oficiais de RH do Grupo House 190", () => {
   const policyFolgas = hrAdapter.getPolicy({}, { topic: "folgas" });
-  assert.match(policyFolgas.conteudo, /5 \(cinco\) folgas mensais/i);
-  assert.match(policyFolgas.conteudo, /segunda-feira e quinta-feira/i);
-  assert.match(policyFolgas.conteudo, /quinta folga mensal/i);
+  assert.match(policyFolgas.conteudo, /Escala 5x2/i);
+  assert.match(policyFolgas.conteudo, /2 \(duas\) folgas fixas semanais/i);
+  assert.match(policyFolgas.conteudo, /Escalas Provis[oó]rias/i);
+  assert.match(policyFolgas.conteudo, /N[aã]o h[aá] cr[eé]dito autom[aá]tico mensal/i);
 
   const policyTrocas = hrAdapter.getPolicy({}, { topic: "trocas" });
   assert.match(policyTrocas.conteudo, /solicita[cç][aã]o pelo aplicativo/i);
@@ -611,8 +612,8 @@ test("PROMPT MESTRE & HR Adapter: Pendências e cobertura da equipe com controle
 test("PROMPT MESTRE Intents: consultas de regras de folga e atestados respondem com política oficial", () => {
   const resFolgas = parseCopilotIntent("quais as regras de folga do grupo house ?");
   assert.equal(resFolgas.type, "query");
-  assert.match(resFolgas.reply, /5 \(cinco\) folgas mensais/i);
-  assert.match(resFolgas.reply, /quinta folga mensal/i);
+  assert.match(resFolgas.reply, /Escala 5x2/i);
+  assert.match(resFolgas.reply, /2 \(duas\) folgas fixas semanais/i);
 
   const resTrocas = parseCopilotIntent("como funciona a troca de folga ?");
   assert.equal(resTrocas.type, "query");

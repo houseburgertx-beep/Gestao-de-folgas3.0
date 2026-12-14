@@ -146,11 +146,11 @@ test("House AI: Consulta de banco de horas apura batidas e saldo acumulado", asy
     }
     if (table === "tables/RegistroPonto") {
       return {
-        // Dia 1: 08:00 às 12:00 (4h) + 13:00 às 17:00 (4h) = 8h (480 min) vs 440 min (+40 min)
+        // Dia 1: 08:00 às 12:00 (4h) + 13:00 às 17:40 (4h40) = 8h40 (520 min) vs 480 min padrão 5x2 (+40 min)
         "p-1": { FuncionarioID: "emp-1", Data: "2026-10-28", Hora: "08:00" },
         "p-2": { FuncionarioID: "emp-1", Data: "2026-10-28", Hora: "12:00" },
         "p-3": { FuncionarioID: "emp-1", Data: "2026-10-28", Hora: "13:00" },
-        "p-4": { FuncionarioID: "emp-1", Data: "2026-10-28", Hora: "17:00" },
+        "p-4": { FuncionarioID: "emp-1", Data: "2026-10-28", Hora: "17:40" },
       };
     }
     return {};
@@ -276,7 +276,7 @@ test("House AI: Opções rápidas interativas por número (1 = Folgas, 2 = Banco
     tok: "mock-token",
   });
   assert.equal(res7.action, "politicas_rh");
-  assert.ok(res7.replyText.includes("Escala: 6x1 com 44h semanais"));
+  assert.ok(res7.replyText.includes("Escala: 5x2 com 2 folgas fixas semanais"));
 });
 
 test("House AI: Colaborador solicita folga pelo WhatsApp e grava no Firebase RTDB", async () => {

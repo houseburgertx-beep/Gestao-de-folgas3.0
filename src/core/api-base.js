@@ -164,6 +164,14 @@ export const timeOffBalanceUnits = (record = {}) => {
   ) {
     return 0;
   }
+  const replacedFixedDate = String(
+    record.FolgaFixaSubstituidaData || record.folgaFixaSubstituidaData || "",
+  )
+    .trim()
+    .slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(replacedFixedDate) && start === end) {
+    return 0;
+  }
   const period = String(record.Periodo || "Dia inteiro").toLowerCase();
   const fraction =
     type.includes("meia") ||
@@ -430,8 +438,12 @@ const ensureHolidayLeaveCredits = async (profile, holiday, employees) => {
   };
 };
 
+// Escala 5x2: o credito automatico mensal ("5a folga" da antiga escala 6x1) fica desativado.
+// Folgas extras sao geradas apenas por feriados, conversao de banco de horas e ajustes manuais da gestao.
+export const AUTO_MONTHLY_LEAVE_CREDIT_ENABLED = false;
+
 const ensureMonthlyLeaveCredits = async (profile, employees) => {
-  if (!isManager(profile)) {
+  if (!AUTO_MONTHLY_LEAVE_CREDIT_ENABLED || !isManager(profile)) {
     return {
       eligible: 0,
       applied: 0,
@@ -439,6 +451,7 @@ const ensureMonthlyLeaveCredits = async (profile, employees) => {
       failed: 0,
       noticesCreated: 0,
       noticesFailed: 0,
+      disabled: !AUTO_MONTHLY_LEAVE_CREDIT_ENABLED,
     };
   }
   const month = todayIso().slice(0, 7);
@@ -1352,8 +1365,18 @@ const normalizeEmployee = async (payload, current, profile) => {
     BancoConta: String(payload.BancoConta ?? current?.BancoConta ?? "").trim(),
     BancoTipoConta: String(payload.BancoTipoConta ?? current?.BancoTipoConta ?? "").trim(),
     DiasTrabalhoSemana: payload.DiasTrabalhoSemana ?? current?.DiasTrabalhoSemana ?? "",
-    DiaFolgaPreferencial: payload.DiaFolgaPreferencial ?? current?.DiaFolgaPreferencial ?? "",
-    SegundoDiaFolgaPreferencial: payload.SegundoDiaFolgaPreferencial ?? current?.SegundoDiaFolgaPreferencial ?? "",
+    DiaFolgaPreferencial: (() => {
+      const first = String(payload.DiaFolgaPreferencial ?? current?.DiaFolgaPreferencial ?? "").trim();
+      const second = String(payload.SegundoDiaFolgaPreferencial ?? current?.SegundoDiaFolgaPreferencial ?? "").trim();
+      const firstIdx = preferredWeekdayIndex(first);
+      const secondIdx = preferredWeekdayIndex(second);
+      assert(
+        firstIdx === null || secondIdx === null || firstIdx !== secondIdx,
+        "A 1ª e a 2ª folga fixa não podem ser no mesmo dia da semana.",
+      );
+      return first;
+    })(),
+    SegundoDiaFolgaPreferencial: String(payload.SegundoDiaFolgaPreferencial ?? current?.SegundoDiaFolgaPreferencial ?? "").trim(),
     SaldoFolgas: Number(payload.SaldoFolgas ?? current?.SaldoFolgas ?? 0),
     EtapaAdmissao: etapaAtual,
     HistoricoEtapasAdmissao: historicoEtapas,
@@ -1607,6 +1630,30 @@ const createOrUpdateTimeOff = async (payload, current = null) => {
       "Pedidos de meia folga não estão permitidos.",
     );
   }
+  const rawReplacedFixedDate = String(
+    payload.FolgaFixaSubstituidaData ??
+      payload.folgaFixaSubstituidaData ??
+      current?.FolgaFixaSubstituidaData ??
+      "",
+  )
+    .trim()
+    .slice(0, 10);
+  const replacedFixedDate = employeeRequest ? "" : rawReplacedFixedDate;
+  if (replacedFixedDate) {
+    assert(
+      /^\d{4}-\d{2}-\d{2}$/.test(replacedFixedDate),
+      "Informe uma data válida para a folga fixa substituída.",
+    );
+    assert(
+      start === end,
+      "A substituição provisória de folga fixa deve ser registrada para um único dia.",
+    );
+    assert(
+      replacedFixedDate !== start,
+      "A data da folga fixa substituída deve ser diferente da nova data de folga.",
+    );
+  }
+
   const intendedStatus =
     current?.Status ||
     (employeeRequest ? APP.status.pending : payload.Status || APP.status.approved);
@@ -1616,6 +1663,7 @@ const createOrUpdateTimeOff = async (payload, current = null) => {
     Periodo: period,
     DataInicio: start,
     DataFim: end,
+    FolgaFixaSubstituidaData: replacedFixedDate,
   });
   const employeeBalance = Number(employee.SaldoFolgas || 0);
 
@@ -1646,6 +1694,7 @@ const createOrUpdateTimeOff = async (payload, current = null) => {
     NomeLoja: employee.NomeLoja,
     DataInicio: start,
     DataFim: end,
+    FolgaFixaSubstituidaData: replacedFixedDate,
     TipoFolga: type,
     Periodo: period,
     Motivo: String(payload.Motivo || payload.motivo || ""),
@@ -1846,11 +1895,15 @@ async function simulateSchedule(payload) {
   const used = {};
   const maximum = Math.max(1, Number(payload.MaximoPorDia || 1));
   return employees.map((employee, index) => {
-    const preferred = preferredWeekdayIndex(employee.DiaFolgaPreferencial);
+    const preferredDays = [
+      preferredWeekdayIndex(employee.DiaFolgaPreferencial),
+      preferredWeekdayIndex(employee.SegundoDiaFolgaPreferencial),
+    ].filter((dayIdx, pos, arr) => dayIdx !== null && arr.indexOf(dayIdx) === pos);
+    const hasPreferred = preferredDays.length > 0;
     const candidates = days.filter((day) => {
       const weekday = new Date(`${day}T12:00:00`).getDay();
       return (
-        (preferred === null || weekday === preferred) &&
+        (!hasPreferred || preferredDays.includes(weekday)) &&
         (asBoolean(payload.PermitirFimDeSemana) || ![0, 6].includes(weekday)) &&
         Number(used[day] || 0) < maximum
       );
@@ -1871,13 +1924,12 @@ async function simulateSchedule(payload) {
       DataSugerida: day,
       DataInicio: day,
       DataFim: day,
-      FolgaFixa: preferred !== null,
+      FolgaFixa: hasPreferred,
       SaldoAntes: Number(employee.SaldoFolgas || 0),
       Pontuacao: Math.max(10, 100 - Number(used[day] || 1) * 5),
-      MotivoEscolha:
-        preferred !== null
-          ? "Preferência de folga fixa respeitada"
-          : "Distribuição equilibrada na equipe",
+      MotivoEscolha: hasPreferred
+        ? "Preferência de folga fixa 5x2 respeitada"
+        : "Distribuição equilibrada na equipe",
     };
   });
 }

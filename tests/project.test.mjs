@@ -2699,10 +2699,10 @@ test("Auditoria do ponto e performance: fallback de jornada padrão, idempotênc
     readFile(new URL("../src/legacy/Scripts.html", import.meta.url), "utf8"),
   ]);
 
-  // 1. api-clock.js: Fallback para jornada padrão caso o colaborador não tenha jornada cadastrada
+  // 1. api-clock.js: Fallback para jornada padrão 5x2 caso o colaborador não tenha jornada cadastrada
   assert.match(apiClock, /const defaultScheduleFor =/);
   assert.match(apiClock, /defaultScheduleFor\(empId/);
-  assert.match(apiClock, /CargaDiariaMinutos:\s*440/);
+  assert.match(apiClock, /CargaDiariaMinutos:\s*480/);
   assert.match(apiClock, /DuracaoIntervaloMinutos:\s*60/);
 
   // 2. api-clock.js: Normalização de IDs para evitar falhas por tipos divergentes (string vs number)

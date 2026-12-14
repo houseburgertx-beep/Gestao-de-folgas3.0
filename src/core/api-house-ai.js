@@ -764,7 +764,7 @@ function executeHouseAILocalIntent(prompt, context, profile) {
     return {
       engine: "local",
       type: "query",
-      reply: "Consultando escala de folgas. A política do Grupo House 190 prevê 5 folgas mensais na escala 6x1, organizadas de segunda a quinta-feira com a 5ª folga definida pela gerência.",
+      reply: "Consultando escala de folgas. A política do Grupo House 190 opera na escala 5x2 com 2 folgas fixas semanais por colaborador, ajustáveis provisoriamente pela gerência, e folgas extras provenientes apenas de feriados, banco de horas ou ajustes manuais.",
       actionIntent: "consultarFolgas",
     };
   }

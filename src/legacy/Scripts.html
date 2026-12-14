@@ -1536,6 +1536,10 @@
       },
     );
     if ($("#employeeFlexibleTwoShifts")) $("#employeeFlexibleTwoShifts").onchange = syncFlexibleTwoShiftFields_;
+    ["employeeFixedDay1", "employeeFixedDay2"].forEach((id) => {
+      const el = $("#" + id);
+      if (el) el.addEventListener("change", syncEmployeeWorkDaysFromFixedOffs_);
+    });
     if ($("#storeForm")) $("#storeForm").onsubmit = saveStore;
     if ($("#holidayForm")) $("#holidayForm").onsubmit = saveHoliday;
     if ($("#approvalForm")) $("#approvalForm").onsubmit = saveApproval;
@@ -3074,7 +3078,7 @@
     const sched = (state.schedules || []).find(
       (s) => String(s.FuncionarioID) === String(empId) && bool(s.Ativa),
     );
-    const dailyMin = Number(sched?.CargaDiariaMinutos || 440);
+    const dailyMin = Number(sched?.CargaDiariaMinutos || 480);
     const dailyEl = $("#settleDailyWorkload");
     if (dailyEl) dailyEl.textContent = minutesText(dailyMin);
 
@@ -5073,7 +5077,13 @@
         .map((x) => {
           const id = idOf(x, "Funcionario"),
             fixed =
-              val(x, "DiaFolgaPreferencial", "diaFolgaPreferencial") || "—";
+              [
+                val(x, "DiaFolgaPreferencial", "diaFolgaPreferencial"),
+                val(x, "SegundoDiaFolgaPreferencial", "segundoDiaFolgaPreferencial"),
+              ]
+                .map((d) => String(d || "").trim())
+                .filter((d, idx, arr) => d && arr.indexOf(d) === idx)
+                .join(" e ") || "—";
           const active = bool(val(x, "Ativo", "ativo"));
           const empName = val(x, "Nome", "nome") || "—";
           const empEmail = val(x, "Email", "email") || "";
@@ -5928,6 +5938,11 @@
     $("#timeOffSingleDate").value = singleDateVal;
     $("#timeOffStart").value = singleDateVal;
     $("#timeOffEnd").value = singleDateVal;
+    if ($("#timeOffReplaceFixedDate")) {
+      $("#timeOffReplaceFixedDate").value = x
+        ? iso(val(x, "FolgaFixaSubstituidaData", "folgaFixaSubstituidaData"))
+        : "";
+    }
     $("#timeOffType").value = x
       ? val(x, "TipoFolga", "tipoFolga")
       : "Folga manual";
@@ -5973,6 +5988,12 @@
       dataInicio: start,
       DataFim: end,
       dataFim: end,
+      FolgaFixaSubstituidaData: $("#timeOffReplaceFixedDate")
+        ? $("#timeOffReplaceFixedDate").value
+        : "",
+      folgaFixaSubstituidaData: $("#timeOffReplaceFixedDate")
+        ? $("#timeOffReplaceFixedDate").value
+        : "",
       TipoFolga: $("#timeOffType") ? $("#timeOffType").value : "Folga manual",
       tipoFolga: $("#timeOffType") ? $("#timeOffType").value : "Folga manual",
       Periodo: $("#timeOffPeriod") ? $("#timeOffPeriod").value : "Dia inteiro",
@@ -6088,6 +6109,16 @@
       "DiaFolgaPreferencial",
       "diaFolgaPreferencial",
     );
+    if ($("#employeeFixedDay2")) {
+      $("#employeeFixedDay2").value = val(
+        x,
+        "SegundoDiaFolgaPreferencial",
+        "segundoDiaFolgaPreferencial",
+      );
+    }
+    if (!x) {
+      syncEmployeeWorkDaysFromFixedOffs_();
+    }
     $("#employeeActive").checked = x ? bool(val(x, "Ativo", "ativo")) : true;
     $("#employeeLgpdConsentSigned").checked = x ? bool(val(x, "TermoLGPDConsentimentoFisico", "termoLGPDConsentimentoFisico")) : false;
     $("#employeeLgpdConsentDate").value = iso(val(x, "DataTermoLGPDConsentimento", "dataTermoLGPDConsentimento")) || "";
@@ -6249,6 +6280,29 @@
     syncEmployeeDailyHours_();
   }
 
+  function weekdayIndexFromName_(value) {
+    const normalized = String(value || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+    if (!normalized) return null;
+    const names = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
+    const idx = names.findIndex((name) => normalized.startsWith(name));
+    return idx >= 0 ? idx : null;
+  }
+
+  function syncEmployeeWorkDaysFromFixedOffs_() {
+    const off1 = weekdayIndexFromName_($("#employeeFixedDay1")?.value);
+    const off2 = weekdayIndexFromName_($("#employeeFixedDay2")?.value);
+    const offs = new Set([off1, off2].filter((idx) => idx !== null));
+    if (offs.size > 0 && $("#employeeWorkDays")) {
+      const workDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => !offs.has(d));
+      $("#employeeWorkDays").value = workDays.join(",");
+    }
+    syncEmployeeDailyHours_();
+  }
+
   function employeeWorkdayCount_() {
     const days = String($("#employeeWorkDays").value || "")
       .split(",")
@@ -6298,7 +6352,7 @@
       SaldoFolgas: Number($("#employeeBalance").value || 0),
       MotivoSaldoFolgas: String($("#employeeBalanceReason")?.value || "").trim(),
       DiaFolgaPreferencial: $("#employeeFixedDay1").value,
-      SegundoDiaFolgaPreferencial: "",
+      SegundoDiaFolgaPreferencial: $("#employeeFixedDay2")?.value || "",
       Ativo: $("#employeeActive").checked,
       TermoLGPDConsentimentoFisico: $("#employeeLgpdConsentSigned")?.checked || false,
       DataTermoLGPDConsentimento: $("#employeeLgpdConsentDate")?.value || "",
@@ -6319,6 +6373,14 @@
       toleranciaMinutos: Number($("#employeeTolerance").value || 0),
       bancoHorasAtivo: $("#employeeHourBank").checked,
     };
+    if (
+      p.DiaFolgaPreferencial &&
+      p.SegundoDiaFolgaPreferencial &&
+      weekdayIndexFromName_(p.DiaFolgaPreferencial) ===
+        weekdayIndexFromName_(p.SegundoDiaFolgaPreferencial)
+    ) {
+      return toast("A 1ª e a 2ª folga fixa não podem ser no mesmo dia da semana.", true);
+    }
     if (!schedule.horaEntrada || !schedule.horaSaida) {
       return toast("Informe os horários de entrada e saída.", true);
     }
@@ -7388,7 +7450,7 @@
         if (m) {
           const entryMins = Number(m[1]) * 60 + Number(m[2]);
           const daily =
-            Number(sched.CargaDiariaMinutos || 440) +
+            Number(sched.CargaDiariaMinutos || 480) +
             Number(sched.DuracaoIntervaloMinutos || 60);
           const exitMins = (entryMins + daily) % 1440;
           return `${String(Math.floor(exitMins / 60)).padStart(2, "0")}:${String(exitMins % 60).padStart(2, "0")}`;
@@ -7399,7 +7461,7 @@
       const m = String(entryTime).match(/^(\d{1,2}):(\d{2})/);
       if (m) {
         const entryMins = Number(m[1]) * 60 + Number(m[2]);
-        const exitMins = (entryMins + 500) % 1440;
+        const exitMins = (entryMins + 540) % 1440;
         return `${String(Math.floor(exitMins / 60)).padStart(2, "0")}:${String(exitMins % 60).padStart(2, "0")}`;
       }
     }

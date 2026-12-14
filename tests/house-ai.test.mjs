@@ -568,7 +568,8 @@ test("41. Function Calling: Nova ferramenta consultarFolgas", () => {
     user: { Perfil: "manager", Nome: "Gestor" },
   });
   assert.equal(action.type, "query");
-  assert.match(action.reply, /5 folgas mensais/i);
+  assert.match(action.reply, /escala 5x2/i);
+  assert.match(action.reply, /2 folgas fixas semanais/i);
 });
 
 test("42. Function Calling: Nova ferramenta consultarEscala", () => {

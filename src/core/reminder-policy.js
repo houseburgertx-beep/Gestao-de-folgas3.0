@@ -46,6 +46,10 @@ export function workday(employee, schedule, day, timeOff) {
     )
   )
     return false;
+  const fixedReplacedToday = offs.some(
+    (o) => String(o.FolgaFixaSubstituidaData || "").slice(0, 10) === day,
+  );
+  if (fixedReplacedToday) return true;
   const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
   const names = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
   const fixed = [
@@ -65,7 +69,7 @@ export function workday(employee, schedule, day, timeOff) {
     .filter((n) => n >= 0);
   return fixed.length
     ? !fixed.includes(weekday)
-    : String(schedule.DiasTrabalho || "1,2,3,4,5,6")
+    : String(schedule.DiasTrabalho || "1,2,3,4,5")
         .split(/[,;|\s]+/)
         .map(Number)
         .includes(weekday);

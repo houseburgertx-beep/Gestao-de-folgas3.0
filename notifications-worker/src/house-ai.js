@@ -1136,9 +1136,35 @@ export async function processInboundHouseAI({
     if (queryDate > bahiaDay(now)) return {handled:true,authorized:true,action:"consulta_banco_horas",replyText:"Ainda não há saldo futuro confirmado para essa data. Confira a apuração atual e a programação da jornada no aplicativo."};
     let punchesData = await database(env, tok, "tables/RegistrosPonto");
     if (!Object.keys(punchesData || {}).length) punchesData = await database(env, tok, "tables/RegistroPonto");
+    const schedulesData = await database(env, tok, "tables/JornadasPonto").catch(() => ({}));
+    const schedulesList = Object.values(schedulesData || {});
     const punches = Object.values(punchesData || {}).filter(
       (p) => String(p.FuncionarioID || p.funcionarioId || "") === empId
     );
+
+    const expectedMinutesForDay = (dayStr) => {
+      const sched = scheduleForDay(schedulesList, empId, dayStr);
+      if (!sched) return 480;
+      const toMins = (v) => {
+        const m = String(v || "").match(/(?:^|T|\s)(\d{1,2}):(\d{2})/);
+        return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+      };
+      const start = toMins(sched.HoraEntrada || sched.Entrada);
+      const firstExit = toMins(sched.HoraSaidaIntervalo || sched.SaidaIntervalo);
+      const secondEntry = toMins(sched.HoraRetornoIntervalo || sched.RetornoIntervalo);
+      const end = toMins(sched.HoraSaida || sched.Saida);
+      if (sched.HorarioFlexivelDoisTurnos === true && start !== null && firstExit !== null && secondEntry !== null && end !== null) {
+        const p1 = (firstExit - start + 1440) % 1440;
+        const p2 = (end - secondEntry + 1440) % 1440;
+        if (p1 > 0 && p2 > 0) return p1 + p2;
+      }
+      const brk = Math.max(0, Number(sched.DuracaoIntervaloMinutos || 0));
+      if (start !== null && end !== null) {
+        const net = ((end - start + 1440) % 1440) - brk;
+        if (net > 0) return net;
+      }
+      return Number(sched.CargaDiariaMinutos || 480) || 480;
+    };
 
     // Agrupa batidas válidas por data e calcula minutos trabalhados
     const punchesByDay = new Map();
@@ -1159,9 +1185,10 @@ export async function processInboundHouseAI({
     }
 
     let totalTrabalhadoMinutos = 0;
+    let minutosEsperados = 0;
     let diasTrabalhados = 0;
 
-    for (const [_, minsList] of punchesByDay.entries()) {
+    for (const [dayStr, minsList] of punchesByDay.entries()) {
       const rank = {ENTRADA:0,SAIDA_INTERVALO:1,RETORNO_INTERVALO:2,SAIDA_FINAL:3};
       minsList.sort((a, b) => Number.isFinite(a.stamp) && Number.isFinite(b.stamp) ? a.stamp-b.stamp : a.type in rank && b.type in rank ? rank[a.type]-rank[b.type] : a.mins-b.mins);
       let dayWorked = 0;
@@ -1172,11 +1199,11 @@ export async function processInboundHouseAI({
       }
       if (dayWorked > 0) {
         totalTrabalhadoMinutos += dayWorked;
+        minutosEsperados += expectedMinutesForDay(dayStr);
         diasTrabalhados++;
       }
     }
 
-    const minutosEsperados = diasTrabalhados * 440;
     const saldoMinutos = totalTrabalhadoMinutos - minutosEsperados;
     const saldoFormatado = formatMinutesBalance(saldoMinutos);
     const situacao = saldoMinutos >= 0 ? "positivo" : "a compensar";
@@ -1188,7 +1215,7 @@ export async function processInboundHouseAI({
       replyText: stripHouseAIEmojis(
         `Olá, ${firstName}!\n\n` +
         `A estimativa simplificada das marcações consultadas é de *${saldoFormatado}* horas (${situacao}).\n\n` +
-        `Esta estimativa usa base fixa de 7h20 por dia com batidas e não é o saldo consolidado. Jornada contratual, ajustes, ausências e movimentos de banco de horas devem ser conferidos na apuração do aplicativo.\n\n` +
+        `Esta estimativa considera a jornada individual cadastrada (ou base padrão de 8h00 na escala 5x2) por dia com batidas e não substitui o saldo consolidado. Ajustes, ausências e movimentos de banco de horas devem ser conferidos na apuração do aplicativo.\n\n` +
         `* Total de dias apurados: ${diasTrabalhados}\n` +
         `* Horas trabalhadas: ${Math.floor(totalTrabalhadoMinutos / 60)}h${totalTrabalhadoMinutos % 60}m\n\n` +
         `Compensações e saídas antecipadas devem ser alinhadas previamente com a gerência da sua loja.\n\n` +
@@ -1223,9 +1250,11 @@ export async function processInboundHouseAI({
     const displayDate = queryDate.split("-").reverse().join("/");
     if (!jornadaHoje) return {handled:true,authorized:true,action:"consulta_escala",replyText:`Não encontrei uma jornada ativa para ${displayDate}. Confira a aba Ponto ou procure a gerência para confirmar seus horários.`};
     if (!workday(matchedEmp,jornadaHoje,queryDate,Object.values(folgasData || {}))) return {handled:true,authorized:true,action:"consulta_escala",replyText:`${firstName}, ${displayDate} está marcado como dia de descanso conforme a jornada e as folgas cadastradas. Confira os detalhes no aplicativo: ${appUrl}?view=timeclock`};
-    const entrada = jornadaHoje.Entrada || "Não informada";
-    const intervalo = jornadaHoje.SaidaIntervalo && jornadaHoje.RetornoIntervalo ? `${jornadaHoje.SaidaIntervalo} às ${jornadaHoje.RetornoIntervalo}` : "Não informado na jornada";
-    const saida = jornadaHoje.Saida || "Não informada";
+    const entrada = jornadaHoje.HoraEntrada || jornadaHoje.Entrada || "Não informada";
+    const saidaInt = jornadaHoje.HoraSaidaIntervalo || jornadaHoje.SaidaIntervalo;
+    const retInt = jornadaHoje.HoraRetornoIntervalo || jornadaHoje.RetornoIntervalo;
+    const intervalo = saidaInt && retInt ? `${saidaInt} às ${retInt}` : "Não informado na jornada";
+    const saida = jornadaHoje.HoraSaida || jornadaHoje.Saida || "Não informada";
 
     return {
       handled: true,
@@ -1371,8 +1400,8 @@ export async function processInboundHouseAI({
       action: "politicas_rh",
       replyText: stripHouseAIEmojis(
         `Olá, ${firstName}! Aqui está o resumo das políticas de RH do Grupo House 190:\n\n` +
-        `* Escala: 6x1 com 44h semanais (7h20 diárias).\n` +
-        `* Folgas: 5 folgas mensais (4 de segunda a quinta + 1 gerenciada).\n` +
+        `* Escala: 5x2 com 2 folgas fixas semanais por colaborador (ajustáveis provisoriamente pela gerência) e jornada diária individual conforme cadastro.\n` +
+        `* Folgas extras: Geradas apenas por feriados, conversão de banco de horas ou ajustes manuais da gestão (sem crédito automático mensal).\n` +
         `* Trocas: Entre colegas da mesma loja e função via app até 24h antes.\n` +
         `* Ponto: Registro obrigatório pelo app com GPS e foto biométrica (Portaria 671/MTE).\n` +
         `* Atestados: Entrega em até 48h pelo app na aba Meus Documentos.\n\n` +

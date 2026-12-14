@@ -417,18 +417,18 @@ export const SCREEN_KNOWLEDGE = {
     title: "Folgas e Trocas",
     category: "Jornada e Escala",
     summary: "Controle de folgas regulares, compensatórias, solicitações pontuais de colaboradores e trocas mútuas de plantão.",
-    rules: "Escala 6x1 exige no máximo 6 dias de trabalho contínuos. Trocas entre colaboradores exigem aprovação da gerência. A gerência só pode aprovar trocas da sua própria loja. Colaboradores podem solicitar folga informando data e motivo.",
+    rules: "Escala 5x2 com 2 folgas fixas semanais por colaborador e possibilidade de ajuste provisório pela gerência. Trocas entre colaboradores exigem aprovação da gerência. A gerência só pode aprovar trocas da sua própria loja. Colaboradores podem solicitar folga informando data e motivo.",
     chips: {
       admin: [
         "Aprovar trocas pendentes",
         "Solicitações de folga abertas",
-        "Regra 6x1 e domingos",
+        "Regra 5x2 e folgas fixas",
         "Como funciona esta tela?",
       ],
       manager: [
         "Aprovar trocas pendentes",
         "Solicitações de folga da loja",
-        "Regra 6x1 na escala",
+        "Regra 5x2 na escala",
         "Como funciona esta tela?",
       ],
       employee: [
@@ -675,14 +675,14 @@ export const SCREEN_KNOWLEDGE = {
     rules: "Escala deve respeitar a jornada legal CLT e folgas aos domingos para comércio e alimentação.",
     chips: {
       admin: [
-        "Regra 6x1 e domingos na CLT",
+        "Regra 5x2 e folgas fixas",
         "Escala da semana",
         "Alterar turno de colaborador",
         "Como funciona esta tela?",
       ],
       manager: [
         "Escala da semana na loja",
-        "Regra 6x1 e domingos",
+        "Regra 5x2 e escala provisória",
         "Alterar turno na escala",
         "Como funciona esta tela?",
       ],
@@ -698,10 +698,10 @@ export const SCREEN_KNOWLEDGE = {
     title: "Planejador de Escala",
     category: "Planejamento de Escala",
     summary: "Simulador e planejador operacional de turnos semanais, distribuição de folgas e cobertura de postos.",
-    rules: "Simulação de escala automática garantindo cobertura mínima de turnos por loja e respeito à regra 6x1.",
+    rules: "Simulação de escala automática garantindo cobertura mínima de turnos por loja e respeito à escala 5x2 com 2 folgas fixas semanais.",
     chips: {
-      admin: ["Simular escala automática", "Regra 6x1", "Como funciona esta tela?"],
-      manager: ["Simular escala da loja", "Regra 6x1", "Como funciona esta tela?"],
+      admin: ["Simular escala automática", "Regra 5x2", "Como funciona esta tela?"],
+      manager: ["Simular escala da loja", "Regra 5x2", "Como funciona esta tela?"],
       employee: ["Como funciona esta tela?"],
     },
     actions: [],
@@ -2438,7 +2438,7 @@ function _convertFunctionCallToActionRaw(name, args = {}, context = {}) {
       const targetName = targetEmp ? (targetEmp.Nome || targetEmp.nome) : userName;
       return {
         type: "query",
-        reply: `Consultando escala de folgas de ${targetName}. Conforme a política oficial do Grupo House 190, cada colaborador tem direito a 5 folgas mensais na escala 6x1.`,
+        reply: `Consultando escala de folgas de ${targetName}. Conforme a política oficial do Grupo House 190, a operação segue a escala 5x2 com 2 folgas fixas semanais ajustáveis provisoriamente pela gestão.`,
         details: { targetName },
       };
     }
@@ -2601,9 +2601,9 @@ Seu objetivo principal é resolver a necessidade do usuário com precisão cirú
 - Pendências gerenciais da rede: ${pendingLeaves} folgas aguardando aprovação, ${pendingSwaps} trocas aguardando aprovação.
 
 4. POLÍTICAS INTERNAS DE FOLGAS E ESCALAS (OFICIAIS):
-- Programação de 5 (cinco) folgas mensais na escala 6x1.
-- Folgas habituais organizadas entre segunda-feira e quinta-feira.
-- Quinta folga mensal definida e organizada pelo gerente responsável.
+- Escala oficial 5x2: 5 dias de trabalho e 2 folgas fixas semanais cadastradas por colaborador, com possibilidade de mudança provisória de folga fixa pela gerência sem desconto de folga extra.
+- Jornada diária variável conforme a escala individual cadastrada para cada colaborador em JornadasPonto (sem carga fixa única da antiga 6x1).
+- Crédito automático mensal de folga extra ("5ª folga") desativado: folgas extras são geradas apenas por feriados, conversão de banco de horas ou ajustes manuais da gestão.
 - Trocas de folga devem ser solicitadas pelo aplicativo e estão sujeitas à aprovação do gerente.
 - Feriados trabalhados e horas extras acompanhados pelo sistema de banco de horas com crédito de folga compensatória.
 - Ponto eletrônico: registro exclusivamente no aplicativo, com captura de foto e localização conforme configuração da unidade. Nunca registrar ponto pelo chat ou WhatsApp.
@@ -2757,7 +2757,7 @@ export function resolveOperationalKnowledge(text, context = {}, role = "employee
     if (/cr[eé]dito/i.test(c)) {
       return {
         type: "query",
-        reply: "No Folgas 3.0, ao salvar ou cadastrar um feriado ativo, é gerado crédito automático de folga para todos os colaboradores em escala 6x1. Esse crédito garante o gozo de folga compensatória conforme a CLT.",
+        reply: "No Folgas 3.0, ao salvar ou cadastrar um feriado ativo, é gerado crédito automático de folga extra para os colaboradores em escala 5x2. Esse crédito garante o gozo de folga compensatória conforme a CLT.",
       };
     }
     if (/regras?|clt|escala/i.test(c)) {
@@ -3043,24 +3043,24 @@ export function resolveOperationalKnowledge(text, context = {}, role = "employee
     };
   }
 
-  // 8. Escala e Regra 6x1
-  if (/escala|6x1|turno|folga fixa/i.test(c)) {
-    if (/6x1/i.test(c)) {
+  // 8. Escala e Regra 5x2
+  if (/escala|5x2|6x1|turno|folga fixa/i.test(c)) {
+    if (/5x2|6x1/i.test(c)) {
       return {
         type: "query",
-        reply: "A regra da escala 6x1 (Artigo 67 da CLT) estabelece que nenhum colaborador pode cumprir mais de 6 (seis) dias consecutivos de trabalho sem a fruição de repouso semanal remunerado, assegurando folgas periódicas aos domingos.",
+        reply: "O Grupo House 190 opera na escala 5x2: cada colaborador trabalha 5 dias e possui 2 folgas fixas semanais cadastradas, com possibilidade de ajuste provisório pela gerência conforme a escala da semana. A carga horária diária segue a jornada individual cadastrada para cada funcionário, e não há mais crédito automático mensal da antiga 5ª folga (apenas feriados, banco de horas e ajustes manuais).",
       };
     }
     if (/simular/i.test(c)) {
       return {
         type: "query",
-        reply: "O simulador de escala automática gera a distribuição de plantões e folgas respeitando limites de loja, regra 6x1 e folgas fixas cadastradas.",
+        reply: "O simulador de escala automática gera a distribuição de plantões e folgas respeitando limites de loja, escala 5x2 e as 2 folgas fixas cadastradas.",
       };
     }
     if (/alterar folga fixa|folga fixa/i.test(c)) {
       return {
         type: "query",
-        reply: "Para alterar a folga fixa semanal de um colaborador, digite: *'Muda a folga fixa de [Nome] para Segunda'*. O ajuste será programado com confirmação visual.",
+        reply: "Cada colaborador possui 2 folgas fixas semanais na escala 5x2, editáveis no cadastro do funcionário ou ajustáveis provisoriamente em Nova folga (Substituir folga fixa provisória). Também é possível ajustar via chat digitando: *'Muda a folga fixa de [Nome] para Segunda'*.",
       };
     }
     if (/alterar turno/i.test(c)) {
@@ -3785,7 +3785,7 @@ function _parseCopilotIntentRaw(text, context = {}) {
   if (/(?:como\s+(?:posso\s+)?solicitar\s+folga|regras?\s+(?:para\s+)?solicitar\s+folga|como\s+funciona\s+(?:o\s+pedido\s+de\s+|a\s+)?folga)/i.test(clean)) {
     return {
       type: "query",
-      reply: `**Como solicitar folga no Folgas 3.0:**\n\n1. **Pelo Copiloto:** Você pode pedir diretamente digitando:\n   *"Solicitar folga dia DD/MM/AAAA motivo [seu motivo]"*\n\n2. **Pela Central:** Acesse a aba **Folgas** ou **Central de Pendências** e clique em **＋ Pedir folga**.\n\n3. **Regras operacionais:**\n   - As solicitações devem ser enviadas com antecedência para organização da escala da sua loja.\n   - O gestor da sua unidade receberá a notificação para aprovação.\n   - Escala 6x1: é garantido descanso semanal remunerado a cada ciclo de 6 dias de trabalho contínuos.`,
+      reply: `**Como solicitar folga no Folgas 3.0:**\n\n1. **Pelo Copiloto:** Você pode pedir diretamente digitando:\n   *"Solicitar folga dia DD/MM/AAAA motivo [seu motivo]"*\n\n2. **Pela Central:** Acesse a aba **Folgas** ou **Central de Pendências** e clique em **＋ Pedir folga**.\n\n3. **Regras operacionais:**\n   - As solicitações devem ser enviadas com antecedência para organização da escala da sua loja.\n   - O gestor da sua unidade receberá a notificação para aprovação.\n   - Escala 5x2: cada colaborador possui 2 folgas fixas semanais, podendo solicitar folgas extras do saldo (feriados, banco de horas ou ajustes manuais) ou combinar ajustes provisórios com a gerência.`,
     };
   }
 

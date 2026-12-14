@@ -891,7 +891,7 @@ export function createEmployeeTools({
         case "ajuda_sistema":
           return {
             empresa: "Grupo House 190 (House Burger Teixeira de Freitas, House 190 Eunápolis e House Food Park).",
-            escalaFolgas: "Escala 6x1 (44h semanais / 7h20 diárias), política de 5 folgas mensais. Pedidos, aprovações e cancelamentos com estorno automático de saldo podem ser feitos direto por aqui conforme o perfil.",
+            escalaFolgas: "Escala 5x2 com 2 folgas fixas semanais por colaborador (ajustáveis provisoriamente pela gerência) e jornada diária individual conforme cadastro. Sem crédito automático mensal; folgas extras vêm de feriados, banco de horas e ajustes manuais. Pedidos, aprovações e cancelamentos com estorno automático de saldo podem ser feitos direto por aqui conforme o perfil.",
             ponto: "Registro de batida ao vivo é feito exclusivamente no app com foto e GPS (Portaria 671/MTE). Porém inclusão de ponto esquecido, alteração de horário, aprovação de ajustes e justificativa de faltas podem ser abertos (funcionário) ou executados diretamente com auditoria (gestor/admin) por aqui.",
             valesConsumo: "Solicitações de vale salarial seguem fluxo Solicitado -> Validado pelo Gerente -> Pago pela Diretoria (com geração automática do Recibo de Vale para assinatura). Saldo de consumo interno nas lojas vem do Takeat.",
             documentosLGPD: "Atestados médicos, receitas e CIDs devem ser enviados apenas pela aba Meus Documentos no app (LGPD), prazo de 48h. Espelhos de ponto mensais e recibos de vale são assinados eletronicamente no app.",

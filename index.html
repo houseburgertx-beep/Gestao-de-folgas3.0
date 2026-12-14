@@ -2724,6 +2724,13 @@
           <input id="timeOffSingleDate" type="date" />
         </label>
 
+        <!-- Troca provisória de folga fixa na escala 5x2 (somente gestor) -->
+        <label id="timeOffReplaceFixedDateField" class="time-off-manager-only full">
+          <span>Substituir folga fixa provisória (dia que vai trabalhar — opcional)</span>
+          <input id="timeOffReplaceFixedDate" type="date" />
+          <small style="display:block;font-size:11px;color:#64748b;margin-top:3px;">Preencha quando estiver mudando provisoriamente uma das 2 folgas fixas da semana: libera o dia acima e transforma a data informada aqui em dia normal de trabalho, sem descontar folga extra.</small>
+        </label>
+
         <!-- Linha compacta 2-colunas: Tipo e Período -->
         <div class="time-off-row-2col full">
           <label id="timeOffTypeField">
@@ -2993,7 +3000,18 @@
             maxlength="140"
             placeholder="Ex.: Cobertura de domingo, feriado trabalhado…" /></label
         ><label
-          >Folga fixa<select id="employeeFixedDay1">
+          >1ª Folga fixa (5x2)<select id="employeeFixedDay1">
+            <option value="">Nenhuma</option>
+            <option>Domingo</option>
+            <option>Segunda-feira</option>
+            <option>Terça-feira</option>
+            <option>Quarta-feira</option>
+            <option>Quinta-feira</option>
+            <option>Sexta-feira</option>
+            <option>Sábado</option>
+          </select></label
+        ><label
+          >2ª Folga fixa (5x2)<select id="employeeFixedDay2">
             <option value="">Nenhuma</option>
             <option>Domingo</option>
             <option>Segunda-feira</option>
@@ -3894,7 +3912,7 @@
           </div>
           <div style="text-align:right">
             <span style="font-size:12px;color:var(--muted);display:block">Carga diária contratual</span>
-            <strong id="settleDailyWorkload" style="font-size:14px">7h 20min</strong>
+            <strong id="settleDailyWorkload" style="font-size:14px">8h 00min</strong>
           </div>
         </div>
         <label class="full">Ação desejada
@@ -3907,7 +3925,7 @@
           <input id="settleLeaveCount" type="number" step="0.5" min="0.5" value="1" />
         </label>
         <label id="settleMinutesField">Minutos a abater do banco
-          <input id="settleMinutes" type="number" step="1" min="1" value="440" required />
+          <input id="settleMinutes" type="number" step="1" min="1" value="480" required />
         </label>
         <label class="full">Motivo / Observação
           <input id="settleReason" type="text" placeholder="Ex: Acordo de compensação / Quitação em folha" />
@@ -4841,6 +4859,6 @@
 </script>
 <!-- PDF.js (./vendor/pdfjs/pdf.min.js) is loaded on demand by documents.js. -->
 <script type="module" src="./src/main.js?v=6.17.13"></script>
-<script defer src="./generated/legacy-client-f1466f9a3954.js"></script>
+<script defer src="./generated/legacy-client-1dbceed2f1ca.js"></script>
   </body>
 </html>

@@ -10,22 +10,23 @@ import { stripEmojis } from "./copilot.js";
 
 export const RH_POLICIES = {
   folgas: `POLÍTICA OFICIAL DE FOLGAS — GRUPO HOUSE 190
-1. Programação Mensal: Todo colaborador em escala 6x1 tem direito à programação de 5 (cinco) folgas mensais.
-2. Dias Habituais: As folgas habituais são organizadas entre segunda-feira e quinta-feira.
-3. Quinta Folga: A quinta folga mensal é definida e organizada pelo gerente responsável da unidade.
-4. Escala Contínua CLT: O limite máximo é de 6 dias contínuos de trabalho sem folga.
-5. Folga Fixa Semanal: Cada colaborador tem um dia fixo semanal de folga estabelecido em cadastro.`,
+1. Escala 5x2: Cada colaborador trabalha 5 dias e possui 2 (duas) folgas fixas semanais registradas em cadastro.
+2. Escalas Provisórias: As 2 folgas fixas semanais podem ser ajustadas provisoriamente pela gerência conforme a necessidade de cobertura da unidade, movendo a folga para outra data da semana sem descontar folga extra.
+3. Jornada Individual Variável: A carga horária diária segue os horários individuais cadastrados para cada colaborador em JornadasPonto.
+4. Folgas Extras: Não há crédito automático mensal de folga extra. Folgas extras no saldo vêm exclusivamente de feriados, conversão de banco de horas ou ajustes manuais registrados pela gestão.
+5. Repouso Semanal CLT: A escala preserva os descansos semanais remunerados e o controle transparente das ausências.`,
 
   trocas: `POLÍTICA OFICIAL DE TROCAS DE FOLGA — GRUPO HOUSE 190
 1. Solicitação pelo Aplicativo: Toda solicitação de troca deve ser enviada exclusivamente pelo aplicativo.
 2. Aprovação Gerencial: Toda troca está estritamente condicionada à aprovação prévia do gerente de loja.
 3. Manutenção de Cobertura: O gerente verifica a escala e a cobertura da unidade antes de deferir a troca.
-4. Ciclo Semanal: A troca de folga semanal opera no ciclo da semana e não altera as semanas seguintes.`,
+4. Ciclo Semanal: A troca ou ajuste provisório de folga fixa opera na semana solicitada e não altera permanentemente as semanas seguintes.`,
 
   escala: `POLÍTICA DE ESCALA E JORNADA — GRUPO HOUSE 190
-1. Turnos de Trabalho: Manhã, Tarde, Noite e Integral, conforme escala vigente da unidade.
-2. Intervalo Intrajornada: O descanso para refeição é obrigatório e respeita os horários pré-assinalados.
-3. Conflitos de Escala: O sistema impede sobreposição de jornadas e escalas acima do limite permitido por lei.`,
+1. Escala 5x2 com 2 Folgas Fixas: Cada colaborador tem 5 dias de trabalho e 2 folgas fixas na semana, com possibilidade de mudança provisória pela gestão.
+2. Jornada Diária Individual: Os horários de entrada, intervalo e saída variam conforme a escala cadastrada para cada funcionário.
+3. Intervalo Intrajornada: O descanso para refeição é obrigatório e respeita os horários pré-assinalados.
+4. Conflitos de Escala: O sistema impede sobreposição de jornadas e escalas acima do limite permitido por lei.`,
 
   banco_horas: `POLÍTICA DE BANCO DE HORAS — GRUPO HOUSE 190
 1. Apuração Líquida: O banco de horas apura a jornada líquida diária baseada nas marcações de ponto.
@@ -68,13 +69,20 @@ export const hrAdapter = {
         perfil: actor.role || "employee"
       };
     }
+    const fixedList = [
+      emp.DiaFolgaPreferencial || emp.FolgaFixaSemanal,
+      emp.SegundoDiaFolgaPreferencial,
+    ]
+      .map((d) => String(d || "").trim())
+      .filter((d, idx, arr) => d && arr.indexOf(d) === idx);
     return {
       id: emp.FuncionarioID || emp.id,
       nome: emp.Nome || emp.nome,
       cargo: emp.Cargo || emp.Funcao || "Colaborador",
       lojaId: emp.LojaID || emp.lojaId || actor.storeId,
       turno: emp.Turno || "Manhã",
-      folgaFixa: emp.FolgaFixaSemanal || "Segunda-feira",
+      folgaFixa: fixedList.join(" e ") || "Não definida",
+      folgasFixas: fixedList,
       perfil: actor.role || "employee"
     };
   },
@@ -91,6 +99,7 @@ export const hrAdapter = {
       periodo: { from, to },
       turno: profile.turno,
       folgaFixaSemanal: profile.folgaFixa,
+      folgasFixasSemanais: profile.folgasFixas || [],
       solicitacoesPeriodo: userLeaves.map((f) => ({
         dataInicio: f.DataInicio || f.dataInicio,
         dataFim: f.DataFim || f.dataFim,
