@@ -126,6 +126,7 @@ async function ensureDocumentFullPayload(doc, { hydrateDrive = true } = {}) {
 
     const origDriveId = String(
       doc.ArquivoDriveFileID ||
+        doc.DriveFileID ||
         parseDriveFileId(doc.ArquivoUrl || doc.ArquivoURL || doc.DocumentoUrl || "") ||
         "",
     ).trim();
@@ -3799,8 +3800,22 @@ export async function openPreviewDialog(docId) {
   if (!doc) {
     doc = { DocumentoID: docId };
   }
+  const isEspelhoDoc =
+    doc.Tipo === "Espelho de Ponto" ||
+    doc.OrigemTipo === "ESPELHO_PONTO" ||
+    String(doc.DocumentoID || docId || "").startsWith("ESPELHO_");
+  if (isEspelhoDoc && typeof window.openTimeClockMirrorSign === "function") {
+    const rawId = String(doc.DocumentoID || docId || "");
+    const parts = rawId.split("_");
+    const month = doc.MesReferencia || (parts[0] === "ESPELHO" ? parts[1] : "");
+    const empId = doc.FuncionarioID || (parts[0] === "ESPELHO" ? parts.slice(2).join("_") : "");
+    if (/^\d{4}-\d{2}$/.test(String(month || "")) && empId) {
+      window.openTimeClockMirrorSign(month, empId);
+      return;
+    }
+  }
   await ensureDocumentFullPayload(doc);
-  if (!doc || (!doc.Titulo && !doc.ArquivoOriginalBase64 && !doc.ArquivoFinalBase64 && !doc.ArquivoUrl && !doc.ArquivoURL && !doc.ConteudoTexto && !Array.isArray(doc.Arquivos))) {
+  if (!doc || (!doc.Titulo && !doc.ArquivoOriginalBase64 && !doc.ArquivoFinalBase64 && !doc.ArquivoUrl && !doc.ArquivoURL && !doc.DriveFileID && !doc.ArquivoDriveFileID && !doc.ConteudoTexto && !Array.isArray(doc.Arquivos))) {
     alert("Documento não encontrado ou indisponível no momento.");
     return;
   }
@@ -3808,7 +3823,12 @@ export async function openPreviewDialog(docId) {
   const dialog = $("#documentPreviewDialog");
   if (!dialog) return;
 
-  const fileUrl = doc.ArquivoUrl || doc.ArquivoURL || doc.DocumentoUrl || "";
+  const legacyDriveId = String(doc.ArquivoDriveFileID || doc.DriveFileID || "").trim();
+  const fileUrl =
+    doc.ArquivoUrl ||
+    doc.ArquivoURL ||
+    doc.DocumentoUrl ||
+    (legacyDriveId ? `https://drive.google.com/file/d/${legacyDriveId}/view` : "");
   const extraFiles = Array.isArray(doc.Arquivos)
     ? doc.Arquivos.filter((f) => f && (f._resolvedDataUrl || f.arquivoUrl || f.ArquivoURL || f.ArquivoUrl || f.url))
     : [];

@@ -381,6 +381,31 @@ const formatScheduleTime = (schedule) => {
   return entry && exit ? `${entry} às ${exit}` : "";
 };
 
+const isClosedMirrorMonth = (month, currentDate = todayIso()) => {
+  const m = String(month || "").trim();
+  const refMonth =
+    currentDate instanceof Date
+      ? monthIso(currentDate)
+      : String(currentDate || todayIso()).slice(0, 7);
+  return /^\d{4}-\d{2}$/.test(m) && /^\d{4}-\d{2}$/.test(refMonth) && m < refMonth;
+};
+
+const isEligibleMirrorEmployee = (employee) => {
+  if (!employee || typeof employee !== "object") return false;
+  const empId = String(employee.FuncionarioID || employee.id || "").trim();
+  if (!empId || empId === "func_gleuce_demo") return false;
+  const storeId = String(employee.LojaID || "").trim();
+  const storeName = String(employee.NomeLoja || "").trim();
+  if (/loja_modelo_zerada|minha empresa/i.test(`${storeId} ${storeName}`)) {
+    return false;
+  }
+  const name = String(employee.Nome || "").trim();
+  if (/^(teste|eu|administrador inicial)$/i.test(name)) {
+    return false;
+  }
+  return true;
+};
+
 const normalizedDateKey = (value) => {
   const text = String(value || "");
   return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : text;
@@ -2336,7 +2361,12 @@ export function createClockHandlers() {
         const hasWorkedDays = (context.days || []).some(
           (item) => item.trabalhou || item.entrada || item.saida,
         );
-        if (!existingDoc && hasWorkedDays) {
+        if (
+          !existingDoc &&
+          hasWorkedDays &&
+          isClosedMirrorMonth(context.month) &&
+          isEligibleMirrorEmployee(employee)
+        ) {
           const [y, mNum] = context.month.split("-");
           const mNames = [
             "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
@@ -2354,6 +2384,7 @@ export function createClockHandlers() {
             CPFFuncionario: employee.CPF || "",
             CargoFuncionario: employee.Cargo || profile.Cargo || "",
             LojaID: employee.LojaID || profile.LojaID || "",
+            NomeLoja: employee.NomeLoja || profile.NomeLoja || "",
             MesReferencia: context.month,
             Status: "Pendente",
             OrigemTipo: "ESPELHO_PONTO",
@@ -2437,7 +2468,14 @@ export function createClockHandlers() {
         : String(payload.funcionarioId || profile.FuncionarioID || "").trim();
 
       assert(targetEmpId, "Funcionário não identificado.");
-      assert(month, "Mês de referência não informado.");
+      assert(
+        /^\d{4}-\d{2}$/.test(month),
+        "Mês de referência inválido. Utilize o formato AAAA-MM.",
+      );
+      assert(
+        isClosedMirrorMonth(month),
+        "O espelho de ponto só pode ser assinado ou contestado após o encerramento do mês.",
+      );
 
       const employees = await runtime.list("Funcionarios", { profile }).catch(() => []);
       const targetEmp =
@@ -3183,6 +3221,10 @@ export function createClockHandlers() {
       const defaultPrevMonth = todayIso(d).slice(0, 7);
       const targetMonth = String(filters.month || filters.mes || defaultPrevMonth).slice(0, 7);
       assert(/^\d{4}-\d{2}$/.test(targetMonth), "Competência inválida.");
+      assert(
+        isClosedMirrorMonth(targetMonth),
+        "O fechamento mensal de espelhos só pode ser gerado para meses já encerrados.",
+      );
 
       const [employees, allRecords, allDocs] = await Promise.all([
         runtime.list("Funcionarios", { profile }).catch(() => []),
@@ -3221,7 +3263,7 @@ export function createClockHandlers() {
 
       for (const emp of activeEmployees) {
         const empId = String(emp.FuncionarioID || emp.id || "").trim();
-        if (!empId) continue;
+        if (!empId || !isEligibleMirrorEmployee(emp)) continue;
 
         const docId = `ESPELHO_${targetMonth}_${empId}`;
         if (existingDocIds.has(docId)) {
@@ -3229,9 +3271,10 @@ export function createClockHandlers() {
           continue;
         }
 
-        // Se o colaborador trabalhou no mês ou é funcionário ativo
+        // Gera espelho apenas para quem realmente teve batidas registradas no mês encerrado
         const hasWorked = workedEmpIds.has(empId);
-        if (!hasWorked && !asBoolean(emp.Ativo)) {
+        if (!hasWorked) {
+          skipped.push({ empId, nome: emp.Nome, motivo: "Sem batidas no mês" });
           continue;
         }
 
@@ -3582,6 +3625,8 @@ export {
   firstPunchDatesByEmployee,
   fixedOffDaysForDate,
   fixedOffWeekdayIndexes,
+  isClosedMirrorMonth,
+  isEligibleMirrorEmployee,
   isScheduledWorkday,
   operationalDayFor,
   nextClockActionAfterSave,

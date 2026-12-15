@@ -8,6 +8,8 @@ import {
 } from "../src/core/api-base.js";
 import {
   accumulatedHourBalance,
+  isClosedMirrorMonth,
+  isEligibleMirrorEmployee,
   isScheduledWorkday,
 } from "../src/core/api-clock.js";
 import { fixedOffDaysForDate, workday } from "../src/core/reminder-policy.js";
@@ -128,8 +130,26 @@ test("Escala 5x2: UI e Scripts preservam 2ª folga fixa, versão 6.18.0 e atalho
   assert.match(indexHtml, /id="timeOffProvisionalBtn"/);
   assert.match(indexHtml, /id="calendarProvisionalBtn"/);
   assert.match(indexHtml, /Folgas fixas \(5x2\)/);
-  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.1"/);
-  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.1"/);
+  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.2"/);
+  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.2"/);
+});
+
+test("Documentos e Espelhos: bloqueia geração para mês em aberto, PointerEvent e contas demo/teste", async () => {
+  assert.equal(isClosedMirrorMonth("2026-11", "2026-12-15"), true);
+  assert.equal(isClosedMirrorMonth("2026-12", "2026-12-15"), false);
+  assert.equal(isClosedMirrorMonth("2027-01", "2026-12-15"), false);
+  assert.equal(isClosedMirrorMonth("[object PointerEvent]", "2026-12-15"), false);
+
+  assert.equal(isEligibleMirrorEmployee({ FuncionarioID: "", Nome: "Financeiro" }), false);
+  assert.equal(isEligibleMirrorEmployee({ FuncionarioID: "func_gleuce_demo", Nome: "Gleuce" }), false);
+  assert.equal(isEligibleMirrorEmployee({ FuncionarioID: "id-1", Nome: "teste", LojaID: "CENTRAL" }), false);
+  assert.equal(isEligibleMirrorEmployee({ FuncionarioID: "id-2", Nome: "eu", LojaID: "CENTRAL" }), false);
+  assert.equal(isEligibleMirrorEmployee({ FuncionarioID: "id-3", Nome: "Maria", LojaID: "loja_modelo_zerada" }), false);
+  assert.equal(isEligibleMirrorEmployee({ FuncionarioID: "id-4", Nome: "Maria Eduarda", LojaID: "97595134-05f0-4b1f-b99f-a97c544b2866" }), true);
+
+  const docsJs = await readFile(new URL("../src/documents.js", import.meta.url), "utf8");
+  assert.match(docsJs, /doc\.ArquivoDriveFileID \|\|\s*\n\s*doc\.DriveFileID/);
+  assert.match(docsJs, /if \(isEspelhoDoc && typeof window\.openTimeClockMirrorSign === "function"\)/);
 });
 
 test("Escala 5x2: adicionar 2ª folga fixa não retroage nem gera horas extras indevidas no passado", () => {
