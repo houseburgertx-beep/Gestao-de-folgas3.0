@@ -13,6 +13,7 @@ import {
   isScheduledWorkday,
 } from "../src/core/api-clock.js";
 import { fixedOffDaysForDate, workday } from "../src/core/reminder-policy.js";
+import { formatDocTagLabel, getDocCategory } from "../src/documents.js";
 import { hrAdapter } from "../src/hr-adapter.js";
 import { parseCopilotIntent } from "../src/copilot.js";
 
@@ -130,8 +131,37 @@ test("Escala 5x2: UI e Scripts preservam 2ª folga fixa, versão 6.18.0 e atalho
   assert.match(indexHtml, /id="timeOffProvisionalBtn"/);
   assert.match(indexHtml, /id="calendarProvisionalBtn"/);
   assert.match(indexHtml, /Folgas fixas \(5x2\)/);
-  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.2"/);
-  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.2"/);
+  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.3"/);
+  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.3"/);
+});
+
+test("Documentos: Espelho de Ponto e Recibo de Vale nunca são classificados como Holerite", () => {
+  const espelho = {
+    DocumentoID: "ESPELHO_2026-11_emp1",
+    Tipo: "Espelho de Ponto",
+    OrigemTipo: "ESPELHO_PONTO",
+    Titulo: "Espelho de Ponto — Novembro de 2026",
+    MesReferencia: "2026-11",
+  };
+  const vale = {
+    DocumentoID: "vale-1",
+    Tipo: "Recibo de Vale",
+    Titulo: "Recibo de Vale (R$ 300,00) - 2026-12",
+    MesReferencia: "2026-12",
+  };
+  const holerite = {
+    DocumentoID: "hol-1",
+    Tipo: "Holerite",
+    Titulo: "Holerite — Setembro/2026",
+    MesReferencia: "2026-09",
+  };
+
+  assert.equal(getDocCategory(espelho), "espelho");
+  assert.equal(formatDocTagLabel(espelho), "Espelho de Ponto");
+  assert.equal(getDocCategory(vale), "termo");
+  assert.equal(formatDocTagLabel(vale), "Recibo de Vale");
+  assert.equal(getDocCategory(holerite), "holerite");
+  assert.equal(formatDocTagLabel(holerite), "Holerite");
 });
 
 test("Documentos e Espelhos: bloqueia geração para mês em aberto, PointerEvent e contas demo/teste", async () => {

@@ -47,7 +47,7 @@ let state = {
   isManager: false,
   isAdmin: false,
   activeTab: "minhas", // "minhas" | "gestao"
-  typeFilter: "all", // "all" | "atestado" | "holerite" | "termo"
+  typeFilter: "all", // "all" | "atestado" | "holerite" | "espelho" | "termo"
   statusFilter: "all",
   storeFilter: "all",
   searchTerm: "",
@@ -493,33 +493,53 @@ function resolvePersonalDocState(doc) {
 }
 
 /**
- * Classifica a categoria do documento: atestado, holerite ou termo
+ * Classifica a categoria do documento: espelho, atestado, holerite ou termo
  */
-function getDocCategory(doc) {
-  const tipo = String(doc.Tipo || "").toLowerCase();
-  const titulo = String(doc.Titulo || "").toLowerCase();
+export function getDocCategory(doc) {
+  const tipo = String(doc?.Tipo || "").toLowerCase();
+  const titulo = String(doc?.Titulo || "").toLowerCase();
+  const origem = String(doc?.OrigemTipo || "").toUpperCase();
+  const docId = String(doc?.DocumentoID || doc?.DocID || "");
+  if (
+    tipo.includes("espelho") ||
+    titulo.includes("espelho") ||
+    origem === "ESPELHO_PONTO" ||
+    docId.startsWith("ESPELHO_")
+  ) {
+    return "espelho";
+  }
   if (tipo.includes("atestado") || titulo.includes("atestado")) return "atestado";
-  if (tipo.includes("holerite") || titulo.includes("holerite") || Boolean(doc.MesReferencia && doc.MesReferencia !== "---")) return "holerite";
+  if (
+    tipo.includes("holerite") ||
+    titulo.includes("holerite") ||
+    tipo.includes("contracheque") ||
+    titulo.includes("contracheque")
+  ) {
+    return "holerite";
+  }
   return "termo";
 }
 
 /**
  * Formata rótulo legível e elegante para a tag do documento (zero códigos técnicos)
  */
-function formatDocTagLabel(doc) {
+export function formatDocTagLabel(doc) {
   const cat = getDocCategory(doc);
+  if (cat === "espelho") return "Espelho de Ponto";
   if (cat === "atestado") return "Atestado Médico";
   if (cat === "holerite") return "Holerite";
-  const tipo = String(doc.Tipo || "").trim();
-  const titulo = String(doc.Titulo || "").trim();
-  if (/documento admissional/i.test(tipo) || String(doc.OrigemTipo || "").toUpperCase() === "AUTOCADASTRO_ONBOARDING") {
+  const tipo = String(doc?.Tipo || "").trim();
+  const titulo = String(doc?.Titulo || "").trim();
+  if (/recibo de vale|adiantamento/i.test(tipo) || /recibo de vale/i.test(titulo)) {
+    return "Recibo de Vale";
+  }
+  if (/documento admissional/i.test(tipo) || String(doc?.OrigemTipo || "").toUpperCase() === "AUTOCADASTRO_ONBOARDING") {
     return "Documento Pessoal";
   }
   if (/advert[eê]ncia/i.test(titulo) || /advert[eê]ncia/i.test(tipo)) return "Advertência";
   if (/suspens[aã]o/i.test(titulo) || /suspens[aã]o/i.test(tipo)) return "Suspensão";
   if (/termo/i.test(titulo) || /termo/i.test(tipo)) return "Termo RH";
   if (/contrato/i.test(titulo) || /contrato/i.test(tipo)) return "Contrato";
-  if (/espelho/i.test(titulo) || /espelho/i.test(tipo)) return "Espelho de Ponto";
   if (/documento_rh/i.test(tipo)) return "Documento RH";
   return tipo || "Documento";
 }
@@ -572,8 +592,10 @@ function canonicalStoreName(rawStore, storeIdHint) {
  * Renderiza uma linha minimalista de documento no padrão Apple iOS House 190
  */
 function renderCleanDocRow(doc) {
-  const isMed = getDocCategory(doc) === "atestado";
-  const isHol = getDocCategory(doc) === "holerite";
+  const cat = getDocCategory(doc);
+  const isMed = cat === "atestado";
+  const isHol = cat === "holerite";
+  const isEspelho = cat === "espelho";
   const needsSignature = !isMed && requiresEmployeeSignature(doc);
   const personalState = !isMed && !needsSignature ? resolvePersonalDocState(doc) : null;
   const isSigned = needsSignature && (doc.Status === "Assinado" || doc.Status === "Aprovado");
@@ -581,7 +603,7 @@ function renderCleanDocRow(doc) {
   const isPending = doc.Status === "Pendente";
 
   const initials = getInitials(doc.NomeFuncionario || doc.FuncionarioNome);
-  const avatarClass = isMed ? "medical" : isHol ? "payroll" : "contract";
+  const avatarClass = isMed ? "medical" : isHol ? "payroll" : isEspelho ? "espelho" : "contract";
   const tagClass = avatarClass;
   const tagLabel = formatDocTagLabel(doc);
 
@@ -590,6 +612,8 @@ function renderCleanDocRow(doc) {
     const dias = doc.DiasAbono ? `${doc.DiasAbono} dia(s) a abonar` : "Abono solicitado";
     const periodo = doc.PeriodoAbono || doc.DataInicio || "";
     descText = `${dias} ${periodo ? `(${periodo})` : ""} ${doc.CRM ? `• CRM: ${doc.CRM}` : ""}`;
+  } else if (isEspelho) {
+    descText = `Espelho de Ponto • Competência: ${doc.MesReferencia || "---"} ${doc.CPFFuncionario ? `• CPF: ${doc.CPFFuncionario}` : ""}`;
   } else if (isHol) {
     descText = `Mês de Referência: ${doc.MesReferencia || "---"} ${doc.CPFFuncionario ? `• CPF: ${doc.CPFFuncionario}` : ""}`;
   } else {
@@ -669,6 +693,15 @@ function renderCleanDocRow(doc) {
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
             </button>
           `
+              : isSigned && isEspelho
+              ? `
+            <button class="btn btn-secondary btn-sm" data-action="view-mirror" data-id="${esc(doc.DocumentoID)}" style="border-radius:10px; font-weight:600; padding:6px 12px; font-size:12.5px;">
+              Ver Espelho
+            </button>
+            <button class="med-clean-icon-btn doc-cert-btn" data-action="audit" data-id="${esc(doc.DocumentoID)}" title="Ver Certificado de Autenticidade e Hash">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            </button>
+          `
               : isSigned
               ? `
             <button class="btn btn-secondary btn-sm" data-action="download" data-id="${esc(doc.DocumentoID)}" style="border-radius:10px; font-weight:600; padding:6px 12px; font-size:12.5px;">
@@ -679,8 +712,8 @@ function renderCleanDocRow(doc) {
             </button>
           `
               : `
-            <button class="btn btn-secondary btn-sm" data-action="preview" data-id="${esc(doc.DocumentoID)}" style="border-radius:10px; font-weight:600; padding:6px 12px; font-size:12.5px;">
-              Visualizar
+            <button class="btn btn-secondary btn-sm" data-action="${isEspelho ? "view-mirror" : "preview"}" data-id="${esc(doc.DocumentoID)}" style="border-radius:10px; font-weight:600; padding:6px 12px; font-size:12.5px;">
+              ${isEspelho ? "Ver Espelho" : "Visualizar"}
             </button>
             <button class="med-clean-icon-btn doc-wa-btn" data-action="notify-whatsapp" data-id="${esc(doc.DocumentoID)}" title="Cobrar assinatura via WhatsApp">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -713,6 +746,7 @@ function renderManagerView() {
   const atestadosPendentes = atestados.filter((d) => d.Status === "Pendente").length;
   const holerites = allDocs.filter((d) => getDocCategory(d) === "holerite");
   const holeritesPendentes = holerites.filter((d) => d.Status === "Pendente").length;
+  const espelhos = allDocs.filter((d) => getDocCategory(d) === "espelho");
   const termos = allDocs.filter((d) => getDocCategory(d) === "termo");
 
   // Contadores por Loja (usando nomes canônicos limpos, zero UUIDs)
@@ -856,6 +890,10 @@ function renderManagerView() {
           <button type="button" class="doc-segment-btn ${state.typeFilter === "holerite" ? "active" : ""}" data-type-filter="holerite">
             Holerites
             <span class="doc-badge-pill">${holerites.length}</span>
+          </button>
+          <button type="button" class="doc-segment-btn ${state.typeFilter === "espelho" ? "active" : ""}" data-type-filter="espelho">
+            Espelhos de Ponto
+            <span class="doc-badge-pill">${espelhos.length}</span>
           </button>
           <button type="button" class="doc-segment-btn ${state.typeFilter === "atestado" ? "active" : ""}" data-type-filter="atestado">
             Atestados

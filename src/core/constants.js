@@ -1,6 +1,6 @@
 export const APP = Object.freeze({
   name: "Gestão de Folgas",
-  version: "6.18.2-firebase-github",
+  version: "6.18.3-firebase-github",
   profiles: {
     admin: "Administrador",
     diretoria: "Diretoria",

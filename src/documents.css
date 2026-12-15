@@ -1994,6 +1994,12 @@ dialog#medicalCertificateDialog {
   border: 1px solid #ddd6fe;
 }
 
+.doc-avatar.espelho {
+  background: #f0fdfa;
+  color: #0f766e;
+  border: 1px solid #99f6e4;
+}
+
 .doc-avatar.contract {
   background: #f1f5f9;
   color: #475569;
@@ -2040,6 +2046,11 @@ dialog#medicalCertificateDialog {
 .doc-clean-tag.payroll {
   background: #ebf2f9;
   color: #4077ba;
+}
+
+.doc-clean-tag.espelho {
+  background: #f0fdfa;
+  color: #0f766e;
 }
 
 .doc-clean-tag.contract {
