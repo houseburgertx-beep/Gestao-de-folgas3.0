@@ -31,6 +31,49 @@ export const scheduleForDay = (schedules, id, day) =>
     .sort((a, b) =>
       String(b.VigenteDe || "").localeCompare(String(a.VigenteDe || "")),
     )[0];
+export function fixedOffEntryForDate(employee, day = "") {
+  if (!employee) return null;
+  const target = String(day || "").slice(0, 10);
+  const history = Array.isArray(employee.HistoricoFolgasFixas)
+    ? employee.HistoricoFolgasFixas.filter(Boolean)
+    : [];
+  if (history.length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(target)) {
+    const matched = history
+      .filter(
+        (entry) =>
+          (!entry.vigenteDe || String(entry.vigenteDe).slice(0, 10) <= target) &&
+          (!entry.vigenteAte || String(entry.vigenteAte).slice(0, 10) >= target),
+      )
+      .sort((a, b) =>
+        String(b.vigenteDe || "").localeCompare(String(a.vigenteDe || "")),
+      )[0];
+    if (matched) return matched;
+    const earliest = [...history].sort((a, b) =>
+      String(a.vigenteDe || "").localeCompare(String(b.vigenteDe || "")),
+    )[0];
+    if (earliest && (!earliest.vigenteDe || target < String(earliest.vigenteDe).slice(0, 10))) {
+      return earliest;
+    }
+  }
+  return null;
+}
+
+export function fixedOffDaysForDate(employee, day = "") {
+  if (!employee) return [];
+  const entry = fixedOffEntryForDate(employee, day);
+  if (entry) {
+    return [entry.dia1, entry.dia2]
+      .map((d) => String(d || "").trim())
+      .filter(Boolean);
+  }
+  return [
+    employee.DiaFolgaPreferencial,
+    employee.SegundoDiaFolgaPreferencial,
+  ]
+    .map((d) => String(d || "").trim())
+    .filter(Boolean);
+}
+
 export function workday(employee, schedule, day, timeOff) {
   const offs = timeOff.filter(
     (o) =>
@@ -52,11 +95,8 @@ export function workday(employee, schedule, day, timeOff) {
   if (fixedReplacedToday) return true;
   const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
   const names = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
-  const fixed = [
-    employee.DiaFolgaPreferencial,
-    employee.SegundoDiaFolgaPreferencial,
-  ]
-    .filter(Boolean)
+  const historyEntry = fixedOffEntryForDate(employee, day);
+  const fixed = fixedOffDaysForDate(employee, day)
     .map((s) =>
       names.indexOf(
         String(s)
@@ -67,12 +107,13 @@ export function workday(employee, schedule, day, timeOff) {
       ),
     )
     .filter((n) => n >= 0);
-  return fixed.length
-    ? !fixed.includes(weekday)
-    : String(schedule.DiasTrabalho || "1,2,3,4,5")
-        .split(/[,;|\s]+/)
-        .map(Number)
-        .includes(weekday);
+  if (fixed.length) return !fixed.includes(weekday);
+  const workdaysRaw =
+    historyEntry?.diasTrabalho || schedule?.DiasTrabalho || "1,2,3,4,5";
+  return String(workdaysRaw)
+    .split(/[,;|\s]+/)
+    .map(Number)
+    .includes(weekday);
 }
 export function remindersFor({
   employee,

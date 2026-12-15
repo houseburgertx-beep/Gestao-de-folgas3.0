@@ -1304,6 +1304,73 @@ const normalizeStore = (payload, current, profile) => ({
   DataAtualizacao: nowIso(),
 });
 
+export const buildFixedOffHistory = (
+  current,
+  nextFirst,
+  nextSecond,
+  effectiveDate = todayIso(),
+) => {
+  const cleanFirst = String(nextFirst || "").trim();
+  const cleanSecond = String(nextSecond || "").trim();
+  const existing = Array.isArray(current?.HistoricoFolgasFixas)
+    ? current.HistoricoFolgasFixas
+        .filter((entry) => entry && typeof entry === "object")
+        .map((entry) => ({
+          vigenteDe: String(entry.vigenteDe || "").slice(0, 10),
+          vigenteAte: String(entry.vigenteAte || "").slice(0, 10),
+          dia1: String(entry.dia1 || "").trim(),
+          dia2: String(entry.dia2 || "").trim(),
+          ...(entry.diasTrabalho ? { diasTrabalho: String(entry.diasTrabalho) } : {}),
+        }))
+    : [];
+  if (!current) {
+    return existing;
+  }
+  const prevFirst = String(current.DiaFolgaPreferencial || "").trim();
+  const prevSecond = String(current.SegundoDiaFolgaPreferencial || "").trim();
+  const changed =
+    preferredWeekdayIndex(prevFirst) !== preferredWeekdayIndex(cleanFirst) ||
+    preferredWeekdayIndex(prevSecond) !== preferredWeekdayIndex(cleanSecond);
+  if (!changed) {
+    return existing;
+  }
+  const eff = /^\d{4}-\d{2}-\d{2}$/.test(String(effectiveDate || ""))
+    ? String(effectiveDate).slice(0, 10)
+    : todayIso();
+  const prevDateObj = new Date(`${eff}T12:00:00Z`);
+  prevDateObj.setUTCDate(prevDateObj.getUTCDate() - 1);
+  const yesterday = prevDateObj.toISOString().slice(0, 10);
+
+  let history = existing.length
+    ? existing.map((entry) => ({ ...entry }))
+    : [
+        {
+          vigenteDe: /^\d{4}-\d{2}-\d{2}$/.test(String(current.DataAdmissao || "").slice(0, 10))
+            ? String(current.DataAdmissao).slice(0, 10)
+            : "2020-01-01",
+          vigenteAte: yesterday,
+          dia1: prevFirst,
+          dia2: prevSecond,
+        },
+      ];
+
+  history = history.filter((entry) => entry.vigenteDe !== eff);
+  for (const entry of history) {
+    if ((!entry.vigenteAte || entry.vigenteAte >= eff) && entry.vigenteDe <= yesterday) {
+      entry.vigenteAte = yesterday;
+    }
+  }
+  history.push({
+    vigenteDe: eff,
+    vigenteAte: "",
+    dia1: cleanFirst,
+    dia2: cleanSecond,
+  });
+  return history.sort((a, b) =>
+    String(a.vigenteDe || "").localeCompare(String(b.vigenteDe || "")),
+  );
+};
+
 const normalizeEmployee = async (payload, current, profile) => {
   const store = payload.LojaID
     ? await runtime.getById("Lojas", payload.LojaID)
@@ -1377,6 +1444,14 @@ const normalizeEmployee = async (payload, current, profile) => {
       return first;
     })(),
     SegundoDiaFolgaPreferencial: String(payload.SegundoDiaFolgaPreferencial ?? current?.SegundoDiaFolgaPreferencial ?? "").trim(),
+    HistoricoFolgasFixas: Array.isArray(payload.HistoricoFolgasFixas)
+      ? payload.HistoricoFolgasFixas
+      : buildFixedOffHistory(
+          current,
+          payload.DiaFolgaPreferencial ?? current?.DiaFolgaPreferencial ?? "",
+          payload.SegundoDiaFolgaPreferencial ?? current?.SegundoDiaFolgaPreferencial ?? "",
+          todayIso(),
+        ),
     SaldoFolgas: Number(payload.SaldoFolgas ?? current?.SaldoFolgas ?? 0),
     EtapaAdmissao: etapaAtual,
     HistoricoEtapasAdmissao: historicoEtapas,

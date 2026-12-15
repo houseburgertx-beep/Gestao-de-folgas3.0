@@ -321,14 +321,17 @@ async function salvarPreCadastroColaborador(payload = {}) {
       }
     : {};
 
-  const updated = {
-    ...current,
+  const patchFields = {
     ...allowedSelfFields,
     ...managementFields,
     DataAtualizacao: nowIso(),
   };
+  const updated = {
+    ...current,
+    ...patchFields,
+  };
 
-  await runtime.update("Funcionarios", targetId, updated);
+  await runtime.patch("Funcionarios", targetId, patchFields);
   await audit("PRE_CADASTRO_ATUALIZADO", "Onboarding", targetId, {
     tela: "Tela 2 - Onboarding e Cadastro",
     employeeId: targetId,

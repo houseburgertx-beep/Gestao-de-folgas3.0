@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   AUTO_MONTHLY_LEAVE_CREDIT_ENABLED,
+  buildFixedOffHistory,
   timeOffBalanceUnits,
 } from "../src/core/api-base.js";
-import { isScheduledWorkday } from "../src/core/api-clock.js";
-import { workday } from "../src/core/reminder-policy.js";
+import {
+  accumulatedHourBalance,
+  isScheduledWorkday,
+} from "../src/core/api-clock.js";
+import { fixedOffDaysForDate, workday } from "../src/core/reminder-policy.js";
 import { hrAdapter } from "../src/hr-adapter.js";
 import { parseCopilotIntent } from "../src/copilot.js";
 
@@ -124,8 +128,131 @@ test("Escala 5x2: UI e Scripts preservam 2ª folga fixa, versão 6.18.0 e atalho
   assert.match(indexHtml, /id="timeOffProvisionalBtn"/);
   assert.match(indexHtml, /id="calendarProvisionalBtn"/);
   assert.match(indexHtml, /Folgas fixas \(5x2\)/);
-  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.0"/);
-  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.0"/);
+  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.18\.1"/);
+  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.18\.1"/);
+});
+
+test("Escala 5x2: adicionar 2ª folga fixa não retroage nem gera horas extras indevidas no passado", () => {
+  const previousEmployee = {
+    FuncionarioID: "emp-retro",
+    Nome: "Maria Eduarda",
+    Ativo: true,
+    DataAdmissao: "2026-10-25",
+    DiaFolgaPreferencial: "Segunda-feira",
+    SegundoDiaFolgaPreferencial: "",
+  };
+  const history = buildFixedOffHistory(
+    previousEmployee,
+    "Segunda-feira",
+    "Quinta-feira",
+    "2026-12-14",
+  );
+  assert.equal(history.length, 2);
+  assert.deepEqual(history[0], {
+    vigenteDe: "2026-10-25",
+    vigenteAte: "2026-12-13",
+    dia1: "Segunda-feira",
+    dia2: "",
+  });
+  assert.deepEqual(history[1], {
+    vigenteDe: "2026-12-14",
+    vigenteAte: "",
+    dia1: "Segunda-feira",
+    dia2: "Quinta-feira",
+  });
+
+  const updatedEmployee = {
+    ...previousEmployee,
+    DiaFolgaPreferencial: "Segunda-feira",
+    SegundoDiaFolgaPreferencial: "Quinta-feira",
+    HistoricoFolgasFixas: history,
+  };
+
+  // Na quinta-feira passada (2026-12-10), ainda vigorava apenas Segunda-feira
+  assert.deepEqual(fixedOffDaysForDate(updatedEmployee, "2026-12-10"), ["Segunda-feira"]);
+  // Na quinta-feira futura (2026-12-17), já vigoram Segunda e Quinta
+  assert.deepEqual(fixedOffDaysForDate(updatedEmployee, "2026-12-17"), [
+    "Segunda-feira",
+    "Quinta-feira",
+  ]);
+
+  const schedule = {
+    FuncionarioID: "emp-retro",
+    Ativa: true,
+    VigenteDe: "2026-10-25",
+    VigenteAte: "",
+    HoraEntrada: "08:00",
+    HoraSaidaIntervalo: "12:00",
+    HoraRetornoIntervalo: "13:00",
+    HoraSaida: "17:00",
+    DuracaoIntervaloMinutos: 60,
+    CargaDiariaMinutos: 480,
+    DiasTrabalho: "0,2,3,5,6",
+    ToleranciaMinutos: 10,
+  };
+
+  // Quinta 2026-12-10 (passado) é dia normal de trabalho; quinta 2026-12-17 (5x2) é folga
+  assert.equal(workday(updatedEmployee, schedule, "2026-12-10", []), true);
+  assert.equal(workday(updatedEmployee, schedule, "2026-12-17", []), false);
+  assert.equal(isScheduledWorkday(schedule, updatedEmployee, 4, "2026-12-10", []), true);
+  assert.equal(isScheduledWorkday(schedule, updatedEmployee, 4, "2026-12-17", []), false);
+
+  // Trabalhou 8h exatas na quinta 2026-12-10 -> saldo DEVE ser 0 min (NUNCA +480 min de hora extra!)
+  const summary = accumulatedHourBalance({
+    employees: [updatedEmployee],
+    schedules: [schedule],
+    records: [
+      { FuncionarioID: "emp-retro", Data: "2026-12-10", TipoMarcacao: "ENTRADA", DataHora: "2026-12-10T08:00:00-03:00" },
+      { FuncionarioID: "emp-retro", Data: "2026-12-10", TipoMarcacao: "SAIDA_INTERVALO", DataHora: "2026-12-10T12:00:00-03:00" },
+      { FuncionarioID: "emp-retro", Data: "2026-12-10", TipoMarcacao: "RETORNO_INTERVALO", DataHora: "2026-12-10T13:00:00-03:00" },
+      { FuncionarioID: "emp-retro", Data: "2026-12-10", TipoMarcacao: "SAIDA_FINAL", DataHora: "2026-12-10T17:00:00-03:00" },
+    ],
+    throughMonth: "2026-12",
+    employeeId: "emp-retro",
+    currentDate: "2026-12-10",
+  });
+  const empRow = summary.employees[0];
+  assert.equal(empRow.trabalhadoMinutos, 480);
+  assert.equal(empRow.previstoMinutos, 480);
+  assert.equal(empRow.saldoMinutos, 0);
+});
+
+test("Escala 5x2: colaborador sem folga fixa anterior preserva diasTrabalho histórico sem horas extras falsas", () => {
+  const employee = {
+    FuncionarioID: "emp-sem-fixa",
+    Nome: "Simone",
+    Ativo: true,
+    DiaFolgaPreferencial: "Segunda-feira",
+    SegundoDiaFolgaPreferencial: "Quinta-feira",
+    HistoricoFolgasFixas: [
+      {
+        vigenteDe: "2020-01-01",
+        vigenteAte: "2026-12-13",
+        dia1: "",
+        dia2: "",
+        diasTrabalho: "1,2,3,4,5,6",
+      },
+      {
+        vigenteDe: "2026-12-14",
+        vigenteAte: "",
+        dia1: "Segunda-feira",
+        dia2: "Quinta-feira",
+      },
+    ],
+  };
+  const schedule = {
+    FuncionarioID: "emp-sem-fixa",
+    Ativa: true,
+    VigenteDe: "2026-10-25",
+    DiasTrabalho: "0,2,3,5,6",
+  };
+  // Na quinta passada (2026-12-10) e segunda passada (2026-12-07), trabalhava normalmente
+  assert.equal(isScheduledWorkday(schedule, employee, 4, "2026-12-10", []), true);
+  assert.equal(isScheduledWorkday(schedule, employee, 1, "2026-12-07", []), true);
+  assert.equal(workday(employee, schedule, "2026-12-10", []), true);
+  // A partir de 2026-12-14, segunda e quinta são folgas fixas
+  assert.equal(isScheduledWorkday(schedule, employee, 4, "2026-12-17", []), false);
+  assert.equal(workday(employee, schedule, "2026-12-17", []), false);
 });
 
 test("Escala 5x2: HR Adapter e Copiloto expõem ambas as folgas fixas e política 5x2", () => {

@@ -25,6 +25,7 @@ import { SELFIE_DRIVE_UPLOAD_ENDPOINT } from "../selfie-drive-config.js";
 import { clockAttemptStore, completeClockAttempt, discardClockDraft, validateClockSelfie, withClockPunchLock } from "./clock-punch-recovery.js";
 import { assertClockRequestActive, withClockDeadline } from "./clock-request.js";
 import { checkClockGeofence, chooseClockStoreLocation, clockLocationError, coordinateNumber, validStoreCoordinates } from "./clock-geofence.js";
+import { fixedOffDaysForDate, fixedOffEntryForDate } from "./reminder-policy.js";
 
 const clockTypes = [
   "ENTRADA",
@@ -411,11 +412,7 @@ export const isFixedOffForDate = (
     "sexta",
     "sábado",
   ][new Date(`${dateKey}T12:00:00`).getDay()];
-  const recurring = [
-    employee.DiaFolgaPreferencial,
-    employee.SegundoDiaFolgaPreferencial,
-  ]
-    .filter(Boolean)
+  const recurring = fixedOffDaysForDate(employee, dateKey)
     .some((day) =>
       normalizedWeekday(day).startsWith(
         normalizedWeekday(weekday).slice(0, 5),
@@ -466,7 +463,7 @@ const workdayIndexes = (schedule) =>
     .filter((value) => Number.isInteger(value) && value >= 0 && value <= 7)
     .map((value) => (value === 7 ? 0 : value));
 
-const fixedOffWeekdayIndexes = (employee) => {
+const fixedOffWeekdayIndexes = (employee, dateKey = "") => {
   const names = [
     "domingo",
     "segunda",
@@ -476,11 +473,7 @@ const fixedOffWeekdayIndexes = (employee) => {
     "sexta",
     "sabado",
   ];
-  return [
-    employee?.DiaFolgaPreferencial,
-    employee?.SegundoDiaFolgaPreferencial,
-  ]
-    .filter(Boolean)
+  return fixedOffDaysForDate(employee, dateKey)
     .map((day) => {
       const norm = normalizedWeekday(day);
       return names.findIndex((name) => norm.startsWith(name.slice(0, 4)));
@@ -499,9 +492,15 @@ const isScheduledWorkday = (
   if (dateKey && isFixedOffReplacedOnDate(employee, dateKey, timeOffRecords)) {
     return true;
   }
-  const fixedIndexes = fixedOffWeekdayIndexes(employee);
+  const fixedIndexes = fixedOffWeekdayIndexes(employee, dateKey);
   if (fixedIndexes.length > 0) {
     return !fixedIndexes.includes(weekday);
+  }
+  const historyEntry = dateKey ? fixedOffEntryForDate(employee, dateKey) : null;
+  if (historyEntry?.diasTrabalho) {
+    return workdayIndexes({ DiasTrabalho: historyEntry.diasTrabalho }).includes(
+      weekday,
+    );
   }
   return workdayIndexes(schedule).includes(weekday);
 };
@@ -1547,29 +1546,67 @@ export function createClockHandlers() {
             String(a.DataAtualizacao || a.VigenteDe || ""),
           ),
         )[0];
+      const today = todayIso();
+      const existingStart = normalizedDateKey(existing?.VigenteDe || "");
+      const nextDiasTrabalho = payload.diasTrabalho || "1,2,3,4,5";
+      const nextCargaDiaria = Number(payload.cargaDiariaMinutos || 0);
+      const nextEntrada = payload.horaEntrada || "";
+      const nextSaidaInt = payload.horaSaidaIntervalo || "";
+      const nextRetornoInt = payload.horaRetornoIntervalo || "";
+      const nextSaida = payload.horaSaida || "";
+      const nextIntervalo = Number(payload.duracaoIntervaloMinutos || 0);
+      const nextFlex = payload.horarioFlexivelDoisTurnos === true;
+      const scheduleChanged =
+        Boolean(existing) &&
+        (String(existing.DiasTrabalho || "") !== String(nextDiasTrabalho) ||
+          Number(existing.CargaDiariaMinutos || 0) !== nextCargaDiaria ||
+          String(existing.HoraEntrada || "") !== String(nextEntrada) ||
+          String(existing.HoraSaidaIntervalo || "") !== String(nextSaidaInt) ||
+          String(existing.HoraRetornoIntervalo || "") !== String(nextRetornoInt) ||
+          String(existing.HoraSaida || "") !== String(nextSaida) ||
+          Number(existing.DuracaoIntervaloMinutos || 0) !== nextIntervalo ||
+          asBoolean(existing.HorarioFlexivelDoisTurnos) !== nextFlex);
+      const shouldVersionSchedule =
+        Boolean(existing) &&
+        scheduleChanged &&
+        Boolean(existingStart) &&
+        existingStart < today;
+
+      if (shouldVersionSchedule) {
+        await runtime.upsert("JornadasPonto", {
+          ...existing,
+          VigenteAte: previousDateKey(today),
+          DataAtualizacao: nowIso(),
+          AtualizadoPor: profile.Email,
+        });
+      }
+
       const schedule = await runtime.upsert("JornadasPonto", {
-        ...(existing || {}),
-        JornadaPontoID: existing?.JornadaPontoID || uuid(),
+        ...(shouldVersionSchedule ? {} : existing || {}),
+        JornadaPontoID: shouldVersionSchedule
+          ? uuid()
+          : existing?.JornadaPontoID || uuid(),
         FuncionarioID: employee.FuncionarioID,
         EmailFuncionario: payload.email || employee.Email,
         LojaID: employee.LojaID,
         TipoJornada: payload.tipoJornada || "Completa",
-        HorarioFlexivelDoisTurnos:
-          payload.horarioFlexivelDoisTurnos === true,
-        CargaDiariaMinutos: Number(payload.cargaDiariaMinutos || 0),
+        HorarioFlexivelDoisTurnos: nextFlex,
+        CargaDiariaMinutos: nextCargaDiaria,
         CargaSemanalMinutos: Number(payload.cargaSemanalMinutos || 0),
-        HoraEntrada: payload.horaEntrada || "",
-        HoraSaidaIntervalo: payload.horaSaidaIntervalo || "",
-        HoraRetornoIntervalo: payload.horaRetornoIntervalo || "",
-        HoraSaida: payload.horaSaida || "",
-        DuracaoIntervaloMinutos: Number(payload.duracaoIntervaloMinutos || 0),
-        DiasTrabalho: payload.diasTrabalho || "1,2,3,4,5",
+        HoraEntrada: nextEntrada,
+        HoraSaidaIntervalo: nextSaidaInt,
+        HoraRetornoIntervalo: nextRetornoInt,
+        HoraSaida: nextSaida,
+        DuracaoIntervaloMinutos: nextIntervalo,
+        DiasTrabalho: nextDiasTrabalho,
         ToleranciaMinutos: Number(payload.toleranciaMinutos || 0),
         BancoHorasAtivo: payload.bancoHorasAtivo !== false,
         Ativa: true,
         DataAtualizacao: nowIso(),
         AtualizadoPor: profile.Email,
-        VigenteDe: existing?.VigenteDe || todayIso(),
+        VigenteDe: shouldVersionSchedule
+          ? today
+          : existing?.VigenteDe || today,
         VigenteAte: "",
       });
       await audit(
@@ -3543,6 +3580,7 @@ export {
   dayBalanceState,
   dayMetrics,
   firstPunchDatesByEmployee,
+  fixedOffDaysForDate,
   fixedOffWeekdayIndexes,
   isScheduledWorkday,
   operationalDayFor,

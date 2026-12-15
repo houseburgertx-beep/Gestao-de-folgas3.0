@@ -4346,6 +4346,46 @@
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase();
   }
+  function fixedOffDaysForDate_(employee, date) {
+    const target = String(date || "").slice(0, 10);
+    const history = Array.isArray(employee?.HistoricoFolgasFixas)
+      ? employee.HistoricoFolgasFixas.filter(Boolean)
+      : [];
+    if (history.length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(target)) {
+      const matched = history
+        .filter(
+          (entry) =>
+            (!entry.vigenteDe || String(entry.vigenteDe).slice(0, 10) <= target) &&
+            (!entry.vigenteAte || String(entry.vigenteAte).slice(0, 10) >= target),
+        )
+        .sort((a, b) =>
+          String(b.vigenteDe || "").localeCompare(String(a.vigenteDe || "")),
+        )[0];
+      if (matched) {
+        return [matched.dia1, matched.dia2]
+          .map((d) => String(d || "").trim())
+          .filter(Boolean);
+      }
+      const earliest = [...history].sort((a, b) =>
+        String(a.vigenteDe || "").localeCompare(String(b.vigenteDe || "")),
+      )[0];
+      if (earliest && (!earliest.vigenteDe || target < String(earliest.vigenteDe).slice(0, 10))) {
+        return [earliest.dia1, earliest.dia2]
+          .map((d) => String(d || "").trim())
+          .filter(Boolean);
+      }
+    }
+    return [
+      val(employee, "DiaFolgaPreferencial", "diaFolgaPreferencial"),
+      val(
+        employee,
+        "SegundoDiaFolgaPreferencial",
+        "segundoDiaFolgaPreferencial",
+      ),
+    ]
+      .map((d) => String(d || "").trim())
+      .filter(Boolean);
+  }
   function isFixedOffDate_(employee, date) {
     const weekday = [
         "domingo",
@@ -4357,15 +4397,7 @@
         "sábado",
       ][new Date(date + "T12:00:00").getDay()],
       expected = normalizedWeekday_(weekday).slice(0, 5),
-      recurring = [
-        val(employee, "DiaFolgaPreferencial", "diaFolgaPreferencial"),
-        val(
-          employee,
-          "SegundoDiaFolgaPreferencial",
-          "segundoDiaFolgaPreferencial",
-        ),
-      ]
-        .filter(Boolean)
+      recurring = fixedOffDaysForDate_(employee, date)
         .some((name) => normalizedWeekday_(name).startsWith(expected));
     if (!recurring) return false;
     const employeeId = String(idOf(employee, "Funcionario"));
