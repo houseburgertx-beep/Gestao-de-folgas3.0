@@ -40,6 +40,9 @@
     timeClockBalance: null,
     adminHourBalances: null,
     adminHourBalanceNegativeOnly: false,
+    adminHourBalancePendingOnly: false,
+    hourBalancePendingsEmployeeId: "",
+    returnToPendingsEmployeeId: "",
     hourBalanceAdjustmentRequestId: "",
     coreReady: false,
     coreLoading: false,
@@ -1482,6 +1485,16 @@
           block: "start",
         });
       });
+    $("#adminHourBalancePendingCard") &&
+      ($("#adminHourBalancePendingCard").onclick = () => {
+        state.adminHourBalancePendingOnly =
+          !state.adminHourBalancePendingOnly;
+        renderAdminHourBalances_();
+        $(".admin-hour-balance-panel")?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
     $("#adminHourBalanceSettleBtn") &&
       ($("#adminHourBalanceSettleBtn").onclick = openSettleHourBalanceDialog_);
     $("#adminResetStoreBalancesBtn") &&
@@ -2649,6 +2662,8 @@
         (item) =>
           (!state.adminHourBalanceNegativeOnly ||
             Number(item.saldoMinutos || 0) < 0) &&
+          (!state.adminHourBalancePendingOnly ||
+            Number(item.pendencias || 0) > 0) &&
           `${item.Nome || ""} ${item.NomeLoja || ""}`
             .toLowerCase()
             .includes(query),
@@ -2677,15 +2692,317 @@
       (sum, item) => sum + Number(item.pendencias || 0),
       0,
     );
+    const pendingCard = $("#adminHourBalancePendingCard");
+    if (pendingCard) {
+      pendingCard.setAttribute(
+        "aria-pressed",
+        String(state.adminHourBalancePendingOnly),
+      );
+      pendingCard.classList.toggle(
+        "active",
+        state.adminHourBalancePendingOnly,
+      );
+      const hint = pendingCard.querySelector("small");
+      if (hint)
+        hint.textContent = state.adminHourBalancePendingOnly
+          ? "Mostrando apenas funcionários com pendências"
+          : "Clique para filtrar funcionários com pendências";
+    }
     $("#adminHourBalanceBody").innerHTML =
       rows
         .map((item) => {
           const negative = Number(item.saldoMinutos || 0) < 0;
           const inactive = item.Ativo === false;
           const prazoAlerta = item.prazoLegalAlerta && item.saldoVencendoTexto;
-          return `<tr><td><strong>${esc(item.Nome || "—")}</strong>${inactive ? ' <span class="status">Inativo</span>' : ""}${prazoAlerta ? ` <span class="status pending" title="CLT Art. 59 § 5º: compensação em até 6 meses">Atenção CLT: ${esc(item.saldoVencendoTexto)}</span>` : ""}</td><td>${esc(item.NomeLoja || "—")}</td><td>${esc(item.trabalhadoTexto || "0h 00min")}</td><td>${esc(item.previstoTexto || "0h 00min")}</td><td>${esc(item.ajustesTexto || "+0h 00min")}</td><td>${Number(item.pendencias || 0) ? `<span class="status pending">${esc(item.pendencias)} pendente(s)</span>` : "—"}</td><td><span class="status ${negative ? "rejected" : "approved"}">${esc(item.saldoTexto || "+0h 00min")}</span></td><td><button class="btn btn-secondary" type="button" data-action="adjust-hour-balance" data-id="${esc(item.FuncionarioID)}">Editar saldo</button></td></tr>`;
+          const pendingCount = Number(item.pendencias || 0);
+          return `<tr><td><strong>${esc(item.Nome || "—")}</strong>${inactive ? ' <span class="status">Inativo</span>' : ""}${prazoAlerta ? ` <span class="status pending" title="CLT Art. 59 § 5º: compensação em até 6 meses">Atenção CLT: ${esc(item.saldoVencendoTexto)}</span>` : ""}</td><td>${esc(item.NomeLoja || "—")}</td><td>${esc(item.trabalhadoTexto || "0h 00min")}</td><td>${esc(item.previstoTexto || "0h 00min")}</td><td>${esc(item.ajustesTexto || "+0h 00min")}</td><td>${pendingCount ? `<button type="button" class="status pending hour-balance-pending-btn" data-action="inspect-hour-balance-pendings" data-id="${esc(item.FuncionarioID)}" title="Clique para ver e corrigir as pendências">${esc(pendingCount)} pendente(s)</button>` : "—"}</td><td><span class="status ${negative ? "rejected" : "approved"}">${esc(item.saldoTexto || "+0h 00min")}</span></td><td><button class="btn btn-secondary" type="button" data-action="adjust-hour-balance" data-id="${esc(item.FuncionarioID)}">Editar saldo</button></td></tr>`;
         })
         .join("") || empty(8, "Nenhum funcionário encontrado.");
+  }
+  function resolveNextDayIso_(dateIso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || ""))) return String(dateIso || "");
+    const dt = new Date(`${dateIso}T12:00:00`);
+    dt.setDate(dt.getDate() + 1);
+    return iso(dt).slice(0, 10);
+  }
+  function formatPendingWeekday_(dateIso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || ""))) return "";
+    const labels = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+    const dt = new Date(`${dateIso}T12:00:00`);
+    return Number.isFinite(dt.getTime()) ? labels[dt.getDay()] : "";
+  }
+  function clockTimeToMinutes_(hhmm) {
+    const match = String(hhmm || "").match(/^(\d{1,2}):(\d{2})/);
+    return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+  }
+  function renderHourBalancePendingsModal_(employeeId) {
+    const item = arr((state.adminHourBalances || {}).employees).find(
+      (row) => String(row.FuncionarioID) === String(employeeId),
+    );
+    const listEl = $("#hourBalancePendingsList");
+    const titleEl = $("#hourBalancePendingsTitle");
+    const subtitleEl = $("#hourBalancePendingsSubtitle");
+    if (!item) {
+      if (listEl) listEl.innerHTML = '<p class="form-hint">Funcionário não encontrado.</p>';
+      return false;
+    }
+    const details = arr(item.pendenciasDetalhes);
+    if (titleEl) titleEl.textContent = `Pendências · ${item.Nome || "Funcionário"}`;
+    if (subtitleEl) {
+      subtitleEl.textContent = `${item.NomeLoja ? item.NomeLoja + " · " : ""}${details.length} dia(s) pendente(s) no período selecionado.`;
+    }
+    if (!details.length) {
+      if (listEl) {
+        listEl.innerHTML = '<div class="pending-detail-empty">Nenhuma pendência restante para este funcionário.</div>';
+      }
+      return false;
+    }
+    if (listEl) {
+      listEl.innerHTML = details
+        .map((detail, idx) => {
+          const weekday = formatPendingWeekday_(detail.data);
+          const tagTone = detail.revisaoObrigatoria
+            ? "danger"
+            : detail.diaAtual
+              ? "info"
+              : "warning";
+          const fixRows = [];
+          if (detail.podeInserirEntrada) {
+            fixRows.push(`
+              <div class="pending-detail-fix-row">
+                <label class="pending-time-field">
+                  <span>Entrada</span>
+                  <input type="time" class="quick-fix-input" data-pending-time value="${esc(detail.horarioSugeridoEntrada || "17:00")}" required />
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" data-action="pending-register-punch" data-punch-type="ENTRADA" data-employee="${esc(item.FuncionarioID)}" data-date="${esc(detail.data)}">Registrar entrada</button>
+              </div>
+            `);
+          }
+          if (detail.podeInserirRetorno) {
+            fixRows.push(`
+              <div class="pending-detail-fix-row">
+                <label class="pending-time-field">
+                  <span>Retorno do intervalo</span>
+                  <input type="time" class="quick-fix-input" data-pending-time value="${esc(detail.horarioSugeridoRetorno || "21:00")}" required />
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" data-action="pending-register-punch" data-punch-type="RETORNO_INTERVALO" data-break-out="${esc(detail.saidaIntervalo || "")}" data-employee="${esc(item.FuncionarioID)}" data-date="${esc(detail.data)}">Registrar retorno</button>
+              </div>
+            `);
+          }
+          if (detail.podeConcluirSaida) {
+            const noBreakOption =
+              detail.tipo === "sem_saida_e_intervalo"
+                ? `<label class="pending-inline-check"><input type="checkbox" data-pending-no-break /> Também marcar sem descanso</label>`
+                : "";
+            fixRows.push(`
+              <div class="pending-detail-fix-row">
+                <label class="pending-time-field">
+                  <span>Saída final</span>
+                  <input type="time" class="quick-fix-input" data-pending-exit-time value="${esc(detail.horarioSugeridoSaida || "23:00")}" required />
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" data-action="pending-quick-fix-exit" data-employee="${esc(item.FuncionarioID)}" data-date="${esc(detail.data)}" data-suggested-no-break="${esc(detail.horarioSugeridoSemDescanso || "")}">Concluir saída</button>
+                ${noBreakOption}
+              </div>
+            `);
+          }
+          if (detail.podeMarcarSemDescanso && !detail.podeConcluirSaida) {
+            fixRows.push(`
+              <div class="pending-detail-fix-row">
+                <button type="button" class="btn btn-primary btn-sm" data-action="pending-mark-no-break" data-employee="${esc(item.FuncionarioID)}" data-date="${esc(detail.data)}" data-suggested-iso="${esc(detail.horarioSugeridoSemDescanso || "")}">Marcar sem descanso</button>
+              </div>
+            `);
+          }
+          return `
+            <article class="pending-detail-card" data-pending-card="${idx}">
+              <div class="pending-detail-head">
+                <div class="pending-detail-date">
+                  <strong>${esc(detail.dataBR || formatDateUI(detail.data))}</strong>
+                  ${weekday ? `<span>${esc(weekday)}</span>` : ""}
+                </div>
+                <span class="pending-detail-tag tone-${tagTone}">${esc(detail.titulo || "Pendência")}</span>
+              </div>
+              <p class="pending-detail-reason">${esc(detail.motivo || "")}</p>
+              <div class="pending-detail-punches">
+                <span>Batidas registradas:</span>
+                <strong>${esc(detail.batidasResumo || "Nenhuma batida registrada")}</strong>
+              </div>
+              ${fixRows.length ? `<div class="pending-detail-fixes">${fixRows.join("")}</div>` : ""}
+              <div class="pending-detail-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-action="pending-justify-day" data-employee="${esc(item.FuncionarioID)}" data-date="${esc(detail.data)}">Justificar dia</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="pending-open-clock" data-employee="${esc(item.FuncionarioID)}" data-date="${esc(detail.data)}">Abrir no Ponto</button>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+    }
+    return true;
+  }
+  function openHourBalancePendings_(employeeId) {
+    if (!isAdmin())
+      return toast("Somente o Administrador pode inspecionar pendências aqui.", true);
+    state.hourBalancePendingsEmployeeId = String(employeeId || "");
+    const hasDetails = renderHourBalancePendingsModal_(employeeId);
+    if (!hasDetails) {
+      return toast("Este funcionário não possui pendências em aberto.");
+    }
+    openDialog("hourBalancePendingsDialog");
+  }
+  async function refreshAfterPendingFix_(employeeId, successMessage) {
+    state.hourBalance = null;
+    state.timeClockBalance = null;
+    await loadAdminHourBalances_(true);
+    const stillHas = renderHourBalancePendingsModal_(employeeId);
+    if (!stillHas) {
+      closeDialog("hourBalancePendingsDialog");
+      state.hourBalancePendingsEmployeeId = "";
+      toast(successMessage || "Todas as pendências deste funcionário foram resolvidas.");
+    } else if (successMessage) {
+      toast(successMessage);
+    }
+  }
+  async function handlePendingQuickFixExit_(btn) {
+    if (!btn || btn.disabled) return;
+    const employeeId = btn.dataset.employee;
+    const date = btn.dataset.date;
+    const card = btn.closest(".pending-detail-card");
+    const timeVal = card?.querySelector("[data-pending-exit-time]")?.value || "";
+    const alsoNoBreak = Boolean(card?.querySelector("[data-pending-no-break]")?.checked);
+    const suggestedNoBreak = btn.dataset.suggestedNoBreak || "";
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(timeVal)) {
+      return toast("Informe um horário de saída válido (HH:MM).", true);
+    }
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = "Salvando...";
+    try {
+      await call(FN.quickFixPunch, sessionToken(), {
+        funcionarioId: employeeId,
+        data: date,
+        horaSaida: timeVal,
+        observacao: "Saída registrada pela tela de pendências do Banco de Horas.",
+      });
+      if (alsoNoBreak) {
+        await call(FN.clockManualPunch, sessionToken(), {
+          funcionarioId: employeeId,
+          tipoMarcacao: "SEM_DESCANSO",
+          dataHora: suggestedNoBreak || `${date}T12:00:00`,
+          dataOperacional: date,
+          motivo: "Sem descanso confirmado junto à conclusão de saída pelo Banco de Horas.",
+        });
+      }
+      await refreshAfterPendingFix_(
+        employeeId,
+        alsoNoBreak
+          ? `Saída (${timeVal}) e sem descanso registrados para ${formatDateUI(date)}.`
+          : `Saída registrada às ${timeVal} para ${formatDateUI(date)}.`,
+      );
+    } catch (error) {
+      toast(error?.message || "Não foi possível concluir a saída.", true);
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+  async function handlePendingRegisterPunch_(btn) {
+    if (!btn || btn.disabled) return;
+    const employeeId = btn.dataset.employee;
+    const date = btn.dataset.date;
+    const punchType = btn.dataset.punchType;
+    const breakOut = btn.dataset.breakOut || "";
+    const row = btn.closest(".pending-detail-fix-row");
+    const timeVal = row?.querySelector("[data-pending-time]")?.value || "";
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(timeVal)) {
+      return toast("Informe um horário válido (HH:MM).", true);
+    }
+    let punchDate = date;
+    if (punchType === "RETORNO_INTERVALO" && breakOut) {
+      const breakOutMins = clockTimeToMinutes_(breakOut);
+      const returnMins = clockTimeToMinutes_(timeVal);
+      if (breakOutMins !== null && returnMins !== null && returnMins < breakOutMins) {
+        punchDate = resolveNextDayIso_(date);
+      }
+    }
+    const labelMap = {
+      ENTRADA: "Entrada",
+      RETORNO_INTERVALO: "Retorno do intervalo",
+    };
+    const label = labelMap[punchType] || "Batida";
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = "Salvando...";
+    try {
+      await call(FN.clockManualPunch, sessionToken(), {
+        funcionarioId: employeeId,
+        tipoMarcacao: punchType,
+        dataHora: `${punchDate}T${timeVal}:00`,
+        dataOperacional: date,
+        motivo: `${label} registrado pela tela de pendências do Banco de Horas.`,
+      });
+      await refreshAfterPendingFix_(
+        employeeId,
+        `${label} registrado às ${timeVal} para ${formatDateUI(date)}.`,
+      );
+    } catch (error) {
+      toast(error?.message || `Não foi possível registrar ${label.toLowerCase()}.`, true);
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+  async function handlePendingMarkNoBreak_(btn) {
+    if (!btn || btn.disabled) return;
+    const employeeId = btn.dataset.employee;
+    const date = btn.dataset.date;
+    const suggestedIso = btn.dataset.suggestedIso || `${date}T12:00:00`;
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = "Salvando...";
+    try {
+      await call(FN.clockManualPunch, sessionToken(), {
+        funcionarioId: employeeId,
+        tipoMarcacao: "SEM_DESCANSO",
+        dataHora: suggestedIso,
+        dataOperacional: date,
+        motivo: "Sem descanso confirmado pela tela de pendências do Banco de Horas.",
+      });
+      await refreshAfterPendingFix_(
+        employeeId,
+        `Sem descanso registrado para ${formatDateUI(date)}.`,
+      );
+    } catch (error) {
+      toast(error?.message || "Não foi possível marcar sem descanso.", true);
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+  function handlePendingJustifyDay_(employeeId, date) {
+    state.returnToPendingsEmployeeId = String(employeeId || "");
+    closeDialog("hourBalancePendingsDialog");
+    openClockJustification_(employeeId, date, true);
+  }
+  async function handlePendingOpenClock_(employeeId, date) {
+    closeDialog("hourBalancePendingsDialog");
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))
+      ? String(date)
+      : iso(new Date()).slice(0, 10);
+    const select = $("#clockEmployeeFilter");
+    if (select && employeeId) {
+      if (![...select.options].some((opt) => String(opt.value) === String(employeeId))) {
+        const emp =
+          arr((state.adminHourBalances || {}).employees).find(
+            (row) => String(row.FuncionarioID) === String(employeeId),
+          ) ||
+          arr(state.employees).find(
+            (row) => String(idOf(row, "Funcionario")) === String(employeeId),
+          );
+        const empName = emp?.Nome || val(emp, "Nome", "nome") || "Colaborador";
+        select.add(new Option(empName, employeeId));
+      }
+      select.value = employeeId;
+    }
+    if ($("#clockMonth")) $("#clockMonth").value = day.slice(0, 7);
+    if ($("#clockDayFilter")) $("#clockDayFilter").value = day;
+    switchView("timeclock");
+    await loadTimeClock(true, true);
   }
   function openHourBalanceAdjustment_(employeeId) {
     if (!isAdmin())
@@ -7216,6 +7533,14 @@
     if (a === "auto-fill-exit") handleAutoFillExitAction_(b);
     if (a === "quick-fix-punch") handleQuickFixPunchAction_(b.dataset.idx);
     if (a === "adjust-hour-balance") openHourBalanceAdjustment_(id);
+    if (a === "inspect-hour-balance-pendings") openHourBalancePendings_(id);
+    if (a === "pending-quick-fix-exit") handlePendingQuickFixExit_(b);
+    if (a === "pending-register-punch") handlePendingRegisterPunch_(b);
+    if (a === "pending-mark-no-break") handlePendingMarkNoBreak_(b);
+    if (a === "pending-justify-day")
+      handlePendingJustifyDay_(b.dataset.employee, b.dataset.date);
+    if (a === "pending-open-clock")
+      handlePendingOpenClock_(b.dataset.employee, b.dataset.date);
     if (a === "disable-employee")
       confirmThen(
         "Desativar funcionário?",
@@ -7771,16 +8096,21 @@
     renderEmployeeClockDashboard();
     refreshTimeClockMirrorSignatureStatus_();
   }
-  function openClockJustification_(employeeId, date) {
+  function openClockJustification_(employeeId, date, keepPendingsReturn = false) {
+    if (!keepPendingsReturn) state.returnToPendingsEmployeeId = "";
     const day = arr((state.timeClock || {}).days).find(
       (item) =>
         String(item.funcionarioId) === String(employeeId) &&
         normalizeClockDay_(item.data) === normalizeClockDay_(date),
     );
-    const emp = arr(state.employees).find(
-      (e) => String(idOf(e, "Funcionario")) === String(employeeId),
-    );
-    const empName = day?.nome || val(emp, "Nome", "nome") || "Colaborador";
+    const emp =
+      arr(state.employees).find(
+        (e) => String(idOf(e, "Funcionario")) === String(employeeId),
+      ) ||
+      arr((state.adminHourBalances || {}).employees).find(
+        (e) => String(e.FuncionarioID) === String(employeeId),
+      );
+    const empName = day?.nome || emp?.Nome || val(emp, "Nome", "nome") || "Colaborador";
     $("#clockJustificationForm").reset();
     const manualFields = $("#clockJustificationManualFields");
     if (manualFields) manualFields.classList.add("hidden");
@@ -7795,6 +8125,7 @@
   }
 
   function openNewClockJustification_() {
+    state.returnToPendingsEmployeeId = "";
     $("#clockJustificationForm").reset();
     $("#clockJustificationEmployeeId").value = "";
     $("#clockJustificationDate").value = "";
@@ -7849,10 +8180,26 @@
       });
       toast("Dia justificado sem gerar saldo negativo.");
       closeDialog("clockJustificationDialog");
-      await Promise.allSettled([
+      state.hourBalance = null;
+      state.timeClockBalance = null;
+      const returnEmployeeId = state.returnToPendingsEmployeeId;
+      state.returnToPendingsEmployeeId = "";
+      const refreshTasks = [
         loadTimeClock(true, true),
         loadLivePresence_(true),
-      ]);
+      ];
+      if (state.currentView === "hour-balances" || returnEmployeeId) {
+        refreshTasks.push(loadAdminHourBalances_(true));
+      }
+      await Promise.allSettled(refreshTasks);
+      if (returnEmployeeId) {
+        const stillHas = renderHourBalancePendingsModal_(returnEmployeeId);
+        if (stillHas) {
+          openDialog("hourBalancePendingsDialog");
+        } else {
+          toast("Todas as pendências deste funcionário foram resolvidas.");
+        }
+      }
       if (state.currentView === "absences") {
         renderAbsences_();
       }

@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Jornada" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="manifest" href="./manifest.webmanifest?v=6.18.3" />
+    <link rel="manifest" href="./manifest.webmanifest?v=6.18.4" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/app-icon-192.png" />
     <link
       rel="apple-touch-icon"
@@ -1325,9 +1325,9 @@
               <button id="adminHourBalanceTotalCard" class="metric-card critical-metric" type="button" aria-pressed="false">
                 <span>Saldo total até o mês selecionado</span><strong id="adminHourBalanceTotal">0h 00min</strong><small>Clique para detalhar os saldos negativos</small>
               </button>
-              <div class="metric-card">
-                <span>Pendências</span><strong id="adminHourBalancePending">0</strong>
-              </div>
+              <button id="adminHourBalancePendingCard" class="metric-card critical-metric" type="button" aria-pressed="false">
+                <span>Pendências</span><strong id="adminHourBalancePending">0</strong><small>Clique para filtrar funcionários com pendências</small>
+              </button>
             </div>
             <div class="panel table-panel admin-hour-balance-panel">
               <div class="panel-head">

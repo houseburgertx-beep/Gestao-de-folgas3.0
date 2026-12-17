@@ -216,6 +216,22 @@
     </div>
   </form>
 </dialog>
+<dialog id="hourBalancePendingsDialog" class="pending-detail-dialog">
+  <div class="dialog-head">
+    <div>
+      <span class="eyebrow">BANCO DE HORAS</span>
+      <h3 id="hourBalancePendingsTitle">Pendências de ponto</h3>
+    </div>
+    <button type="button" class="icon-btn" data-close="hourBalancePendingsDialog" aria-label="Fechar">✕</button>
+  </div>
+  <div class="dialog-body">
+    <p id="hourBalancePendingsSubtitle" class="form-hint"></p>
+    <div id="hourBalancePendingsList" class="pending-detail-list"></div>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" class="btn btn-secondary" data-close="hourBalancePendingsDialog">Fechar</button>
+  </div>
+</dialog>
 <dialog id="approvalDialog">
   <form id="approvalForm">
     <div class="dialog-head">

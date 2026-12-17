@@ -897,6 +897,187 @@ const dayMetrics = (records, schedule, options = {}) => {
       !unmatchedEntry &&
       middlePunchesComplete,
     reviewRequired,
+    openShift: Boolean(openShift),
+    unmatchedEntry: Boolean(unmatchedEntry),
+    requiresMiddlePunches,
+    middlePunchesComplete,
+    semDescanso: Boolean(noBreak),
+  };
+};
+
+const pendingPunchLabels = {
+  ENTRADA: "Entrada",
+  SAIDA_INTERVALO: "Saída intervalo",
+  RETORNO_INTERVALO: "Retorno intervalo",
+  SEM_DESCANSO: "Sem descanso",
+  SAIDA_FINAL: "Saída final",
+};
+
+const addMinutesToClockTime = (hhmm, deltaMinutes) => {
+  const match = String(hhmm || "").match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return "";
+  const base = Number(match[1]) * 60 + Number(match[2]);
+  const total = ((base + Number(deltaMinutes || 0)) % 1440 + 1440) % 1440;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+};
+
+const describePendingDay = (
+  dateKey,
+  metrics,
+  rows = [],
+  schedule = null,
+  currentDate = todayIso(),
+) => {
+  const date = normalizedDateKey(dateKey);
+  const dataBR = /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? date.split("-").reverse().join("/")
+    : date;
+  const orderedRows = (rows || [])
+    .filter((item) => item && item.Status !== "Substituído")
+    .sort(compareRecordsByDateTime);
+  const batidas = orderedRows.map((row) => ({
+    id: String(row.RegistroPontoID || ""),
+    tipo: String(row.TipoMarcacao || ""),
+    label: pendingPunchLabels[row.TipoMarcacao] || String(row.TipoMarcacao || "Batida"),
+    hora: timeValue(row.DataHora) || "",
+    dataHora: String(row.DataHora || ""),
+  }));
+  const batidasResumo = batidas.length
+    ? batidas.map((b) => (b.hora ? `${b.label} ${b.hora}` : b.label)).join(" · ")
+    : "Nenhuma batida registrada";
+
+  const entryRow = orderedRows.find((r) => r.TipoMarcacao === "ENTRADA") || null;
+  const exitRow = [...orderedRows].reverse().find((r) => r.TipoMarcacao === "SAIDA_FINAL") || null;
+  const breakOutRow = orderedRows.find((r) => r.TipoMarcacao === "SAIDA_INTERVALO") || null;
+  const breakInRow = orderedRows.find((r) => r.TipoMarcacao === "RETORNO_INTERVALO") || null;
+
+  const isCurrentOrFuture = String(date) >= String(currentDate);
+  const hasEntry = Boolean(entryRow || metrics.entrada);
+  const hasExit = Boolean(exitRow || metrics.saida);
+  const hasBreakOut = Boolean(breakOutRow);
+  const hasBreakIn = Boolean(breakInRow);
+  const hasNoBreak = Boolean(metrics.semDescanso || orderedRows.some((r) => r.TipoMarcacao === "SEM_DESCANSO"));
+  const missingMiddle = Boolean(metrics.requiresMiddlePunches && !metrics.middlePunchesComplete);
+  const missingBreakReturn = hasBreakOut && !hasBreakIn && !hasNoBreak;
+
+  const horarioSugeridoSaida = calculateSuggestedExit(
+    schedule,
+    entryRow?.DataHora || orderedRows[0]?.DataHora || "",
+  );
+  const schedEntrada = extractScheduleTime(schedule?.HoraEntrada);
+  const horarioSugeridoEntrada =
+    schedEntrada && /^([01]\d|2[0-3]):[0-5]\d$/.test(schedEntrada)
+      ? schedEntrada
+      : "17:00";
+  const breakDuration = Math.max(15, Number(schedule?.DuracaoIntervaloMinutos || 60));
+  const horarioSugeridoRetorno = breakOutRow
+    ? addMinutesToClockTime(timeValue(breakOutRow.DataHora), breakDuration)
+    : "";
+
+  let horarioSugeridoSemDescanso = "";
+  if (entryRow?.DataHora) {
+    const entryMs = dateTimeNumber(entryRow.DataHora);
+    const exitMs = exitRow?.DataHora ? dateTimeNumber(exitRow.DataHora) : 0;
+    if (entryMs > 0 && exitMs > entryMs) {
+      horarioSugeridoSemDescanso = new Date(Math.round((entryMs + exitMs) / 2)).toISOString();
+    } else if (entryMs > 0) {
+      horarioSugeridoSemDescanso = new Date(entryMs + 60000).toISOString();
+    }
+  }
+
+  let tipo = "incompleto";
+  let titulo = "Marcação incompleta";
+  let motivo = "Há inconsistência nas batidas deste dia. Abra o Ponto para revisar ou justifique o dia.";
+  let podeConcluirSaida = false;
+  let podeInserirRetorno = false;
+  let podeMarcarSemDescanso = false;
+  let podeInserirEntrada = false;
+
+  if (metrics.reviewRequired) {
+    tipo = "revisao_12h";
+    titulo = "Turno acima de 12h";
+    motivo = `Jornada somou ${minutesText(metrics.rawWorked)} (acima do limite de 12h). Revise ou ajuste as batidas deste dia no Ponto.`;
+  } else if (isCurrentOrFuture) {
+    if (!metrics.hasPunches) {
+      tipo = "dia_atual_sem_batida";
+      titulo = "Dia em andamento";
+      motivo = "Jornada de hoje ainda sem marcações. O saldo fecha automaticamente após a saída final.";
+    } else {
+      tipo = "dia_atual_em_aberto";
+      titulo = "Turno de hoje em aberto";
+      const faltando = [];
+      if (missingBreakReturn) faltando.push("retorno do intervalo");
+      else if (missingMiddle && !hasBreakOut) faltando.push("intervalo (ou sem descanso)");
+      if (metrics.openShift || !hasExit) faltando.push("saída final");
+      motivo = `Turno de hoje ainda em andamento (${faltando.length ? `aguardando ${faltando.join(" e ")}` : "aguardando conclusão"}).`;
+    }
+  } else if (metrics.unmatchedEntry) {
+    tipo = "entrada_duplicada";
+    titulo = "Entrada duplicada";
+    motivo = "Existem duas batidas de entrada sem saída intermediária. Abra o Ponto para ajustar a marcação excedente.";
+  } else if (!hasEntry && metrics.hasPunches) {
+    tipo = "sem_entrada";
+    titulo = "Faltou entrada";
+    motivo = "Há batidas registradas neste dia, mas faltou a marcação de entrada.";
+    podeInserirEntrada = true;
+  } else if (metrics.openShift || (hasEntry && !hasExit)) {
+    if (missingBreakReturn) {
+      tipo = "sem_retorno_e_saida";
+      titulo = "Faltou retorno do intervalo e saída final";
+      motivo = "Entrada e saída de intervalo registradas; faltam o retorno do intervalo e a saída final.";
+      podeInserirRetorno = true;
+      podeConcluirSaida = true;
+    } else if (missingMiddle) {
+      tipo = "sem_saida_e_intervalo";
+      titulo = "Faltou intervalo e saída final";
+      motivo = "Apenas a entrada foi registrada. Conclua a saída final e informe o intervalo (ou marque sem descanso).";
+      podeConcluirSaida = true;
+      podeMarcarSemDescanso = true;
+    } else {
+      tipo = "sem_saida";
+      titulo = "Faltou saída final";
+      motivo = "Entrada registrada sem batida de saída final. Informe o horário de saída para fechar o dia.";
+      podeConcluirSaida = true;
+    }
+  } else if (missingBreakReturn) {
+    tipo = "sem_retorno_intervalo";
+    titulo = "Faltou retorno do intervalo";
+    motivo = "Entrada, saída de intervalo e saída final registradas, mas faltou o retorno do intervalo.";
+    podeInserirRetorno = true;
+  } else if (missingMiddle) {
+    tipo = "sem_intervalo";
+    titulo = "Faltou registro de intervalo";
+    motivo = "Entrada e saída final registradas, mas a jornada exige registro de intervalo ou marcação de sem descanso.";
+    podeMarcarSemDescanso = true;
+  }
+
+  return {
+    data: date,
+    dataBR,
+    tipo,
+    titulo,
+    motivo,
+    batidas,
+    batidasResumo,
+    entrada: metrics.entrada || "",
+    saidaIntervalo: metrics.saidaIntervalo || "",
+    retornoIntervalo: metrics.retornoIntervalo || "",
+    saida: metrics.saida || "",
+    entradaDataHora: entryRow?.DataHora || "",
+    saidaIntervaloDataHora: breakOutRow?.DataHora || "",
+    saidaDataHora: exitRow?.DataHora || "",
+    horarioSugeridoEntrada,
+    horarioSugeridoRetorno,
+    horarioSugeridoSaida,
+    horarioSugeridoSemDescanso,
+    podeConcluirSaida,
+    podeInserirRetorno,
+    podeMarcarSemDescanso,
+    podeInserirEntrada,
+    revisaoObrigatoria: Boolean(metrics.reviewRequired),
+    diaAtual: isCurrentOrFuture,
   };
 };
 
@@ -1070,6 +1251,7 @@ const accumulatedHourBalance = ({
     let worked = 0;
     let expected = 0;
     let pending = 0;
+    const pendingDetails = [];
     const cltLimitDate = new Date(
       new Date(`${currentDate || throughDate}T12:00:00`).getTime() - 150 * 86400000,
     )
@@ -1121,6 +1303,9 @@ const accumulatedHourBalance = ({
       const state = dayBalanceState(date, metrics, currentDate);
       if (state.pending) {
         pending += 1;
+        pendingDetails.push(
+          describePendingDay(date, metrics, rows, schedule, currentDate),
+        );
       } else {
         worked += Number(metrics.worked || 0);
         expected += Number(metrics.expected || 0);
@@ -1148,6 +1333,9 @@ const accumulatedHourBalance = ({
       ajustesTexto:
         (adjustments >= 0 ? "+" : "") + minutesText(adjustments),
       pendencias: pending,
+      pendenciasDetalhes: pendingDetails.sort((a, b) =>
+        b.data.localeCompare(a.data),
+      ),
       saldoMinutos: balance,
       saldoTexto: (balance >= 0 ? "+" : "") + minutesText(balance),
       saldoVencendoMinutos,
@@ -3622,6 +3810,7 @@ export {
   clockContext,
   dayBalanceState,
   dayMetrics,
+  describePendingDay,
   firstPunchDatesByEmployee,
   fixedOffDaysForDate,
   fixedOffWeekdayIndexes,
