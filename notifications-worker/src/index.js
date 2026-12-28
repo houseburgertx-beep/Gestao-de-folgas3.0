@@ -14,6 +14,15 @@ import {
 import { normalizeWhatsAppPhone, resolveWhatsAppRecipientJid, sendWhatsAppMessage, sendWhatsAppButtons, sendWhatsAppPoll } from "./whatsapp.js";
 import { processInboundHouseAI, generateMotivationalTimeClockMessage, findEmployeeByPhone } from "./house-ai.js";
 import { fetchTakeatDailyChannelSales, formatReaisBRL } from "./takeat-sales.js";
+import {
+  handleAcceptanceTermStatus,
+  handleDocumentOpen,
+  handleDocumentSeal,
+  handleOtpRequest,
+  handleOtpVerify,
+  handlePadesStatus,
+  handlePublicVerify,
+} from "./document-signing-worker.js";
 const encoder = new TextEncoder();
 const b64 = (value) =>
   btoa(String.fromCharCode(...value))
@@ -282,18 +291,20 @@ async function handle(request, env) {
     return json({ error: "method_not_allowed" }, 405);
   if (!ready(env)) return json({ error: "not_configured" }, 503);
 
+  const parsedUrl = new URL(request.url);
+  const route = parsedUrl.pathname;
+  const now = Date.now();
   let body = {};
   let rawBody = "";
   if (request.method === "POST" && request.body) {
     try {
-      rawBody = await boundedText(request.body, 65536);
+      const maxBodyBytes = route === "/documents/seal" ? 10 * 1024 * 1024 : 65536;
+      rawBody = await boundedText(request.body, maxBodyBytes);
       body = JSON.parse(rawBody);
     } catch (_) {
       return json({ error: "invalid_json" }, 400);
     }
   }
-  const route = new URL(request.url).pathname,
-    now = Date.now();
 
   if (route === "/cash-notify") {
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -1147,6 +1158,22 @@ async function handle(request, env) {
     }
   }
 
+  if (route === "/documents/verify") {
+    try {
+      const result = await handlePublicVerify({
+        request,
+        env,
+        url: parsedUrl,
+        body,
+        database,
+        googleToken,
+      });
+      return json(result.body, result.status);
+    } catch (err) {
+      return json({ ok: false, error: String(err?.message || "verify_failed") }, 500);
+    }
+  }
+
   try {
     const { uid, profile } = await authenticate(request, env);
     if (route === "/subscribe") {
@@ -1707,6 +1734,44 @@ async function handle(request, env) {
       } catch (err) {
         return json({ configured: Boolean(env.WA_API_URL), connected: false, status: "error", error: String(err.message || err) }, 502);
       }
+    }
+
+    if (route === "/documents/open") {
+      if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      const tok = await googleToken(env);
+      const result = await handleDocumentOpen({ request, env, uid, profile, body, database, token: tok });
+      return json(result.body, result.status);
+    }
+
+    if (route === "/documents/acceptance-term") {
+      const tok = await googleToken(env);
+      const result = await handleAcceptanceTermStatus({ env, uid, profile, database, token: tok });
+      return json(result.body, result.status);
+    }
+
+    if (route === "/documents/otp/request") {
+      if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      const tok = await googleToken(env);
+      const result = await handleOtpRequest({ request, env, uid, profile, body, database, token: tok, getGatewayConfig });
+      return json(result.body, result.status);
+    }
+
+    if (route === "/documents/otp/verify") {
+      if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      const result = await handleOtpVerify({ request, env, uid, profile, body });
+      return json(result.body, result.status);
+    }
+
+    if (route === "/documents/seal") {
+      if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      const tok = await googleToken(env);
+      const result = await handleDocumentSeal({ request, env, uid, profile, body, database, token: tok });
+      return json(result.body, result.status);
+    }
+
+    if (route === "/documents/pades-status") {
+      const result = handlePadesStatus({ env, profile });
+      return json(result.body, result.status);
     }
 
     return json({ error: "not_found" }, 404);

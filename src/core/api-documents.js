@@ -9,6 +9,18 @@ import {
   readPrivateDriveFile,
   uploadPrivateDocumentToDrive,
 } from "./drive-storage.js";
+import { requestWorker } from "./worker-client.js";
+import {
+  AUDIT_EVENT_LABELS,
+  ELECTRONIC_SIGNATURE_TERM_DOC_ID,
+  ELECTRONIC_SIGNATURE_TERM_VERSION,
+  LEGAL_RETENTION_YEARS,
+  buildAcceptanceTermText,
+  buildPublicVerificationUrl,
+  computeRetentionUntilIso,
+  drawQrCodeOnPdfPage,
+  maskCpfPartial,
+} from "./signature-compliance.js";
 
 /**
  * Utilitários criptográficos e de conversão Base64 / Hex
@@ -362,36 +374,86 @@ async function stampHoleriteVerticalStub({
     });
   }
 
-  // 4. Faixa de Auditoria Pericial Minimalista no Rodapé da Página
-  // Ultracompacta (12 pt), ocupando apenas a margem vazia inferior sem cobrir nenhum dado contábil
-  const auditY = 4;
-  const auditHeight = 12;
-  const rawHash = docInfo.HashOriginalSHA256 || "";
-  const displayHash = rawHash ? `${rawHash.slice(0, 24)}...` : "SHA-256 Registrado";
+  // 4. Carimbo Completo no Rodapé da Página (CPF parcial, meio de autenticação, hash completo 64 chars, link e QR Code)
+  const helveticaMono = await pdfDoc.embedFont(StandardFonts.Courier);
+  const auditY = 3;
+  const auditHeight = 31;
+  const auditX = 14;
+  const auditW = pWidth - 28;
+  const qrSize = 27;
+  const rawHash = String(docInfo.HashOriginalSHA256 || "").trim();
+  const displayHash = rawHash || "SHA-256 Registrado na Trilha de Auditoria";
   const dtStr = formatBrasiliaDateTime(signInfo.DataHoraAssinatura);
-  const ipStr = signInfo.EnderecoIP || "Dispositivo PWA";
+  const ipStr = signInfo.EnderecoIP || "Servidor";
   const valCode = signInfo.CodigoValidacao || "VAL";
+  const cpfParcial = maskCpfPartial(docInfo.CPFFuncionario || "");
+  const authMethod = String(signInfo.MetodoAutenticacao || "Login autenticado no aplicativo oficial").slice(0, 72);
+  const verifyUrl = buildPublicVerificationUrl(valCode);
 
   targetPage.drawRectangle({
-    x: 25,
+    x: auditX,
     y: auditY,
-    width: pWidth - 50,
+    width: auditW,
     height: auditHeight,
-    color: rgb(0.97, 0.98, 1.0),
-    borderColor: rgb(0.8, 0.85, 0.92),
-    borderWidth: 0.5,
+    color: rgb(0.975, 0.985, 1.0),
+    borderColor: rgb(0.72, 0.8, 0.9),
+    borderWidth: 0.6,
   });
 
-  const auditLine = sanitizeTextForPdf(
-    `ASSINATURA ELETRONICA AVANCADA (LEI 14.063/2020 E ART. 464 CLT) - VAL: ${valCode} - HASH SHA-256: ${displayHash} - DATA: ${dtStr} - IP: ${ipStr}`
-  );
-  targetPage.drawText(auditLine, {
-    x: 32,
-    y: auditY + 3.2,
-    size: 5.2,
-    font: helvetica,
-    color: rgb(0.2, 0.25, 0.35),
+  drawQrCodeOnPdfPage(targetPage, verifyUrl, {
+    x: auditX + auditW - qrSize - 2,
+    y: auditY + 2,
+    size: qrSize,
+    quietZoneModules: 1,
   });
+
+  targetPage.drawText(
+    sanitizeTextForPdf(
+      `ASSINATURA ELETRONICA (MP 2.200-2/2001 ART. 10 §2º - LEI 14.063/2020 - ART. 464 CLT)  |  VALIDADOR: ${valCode}`
+    ),
+    {
+      x: auditX + 6,
+      y: auditY + 23.5,
+      size: 5.5,
+      font: helveticaBold,
+      color: rgb(0.08, 0.14, 0.28),
+    }
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(
+      `Signatario: ${nomeSignatario} | CPF: ${cpfParcial} | Autenticacao: ${authMethod} | Data: ${dtStr} | IP: ${ipStr}`
+    ),
+    {
+      x: auditX + 6,
+      y: auditY + 16.2,
+      size: 5.0,
+      font: helvetica,
+      color: rgb(0.18, 0.24, 0.34),
+    }
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(`SHA-256 Original: ${displayHash}`),
+    {
+      x: auditX + 6,
+      y: auditY + 9.2,
+      size: 4.9,
+      font: helveticaMono,
+      color: rgb(0.08, 0.38, 0.2),
+    }
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(`Verificar autenticidade: ${verifyUrl}  |  Trilha completa de auditoria na pagina final.`),
+    {
+      x: auditX + 6,
+      y: auditY + 2.8,
+      size: 4.8,
+      font: helvetica,
+      color: rgb(0.24, 0.32, 0.44),
+    }
+  );
 }
 
 /**
@@ -409,9 +471,10 @@ async function stampTextTermSignature({
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
 
   const nomeSignatario = docInfo.NomeFuncionario || "Colaborador";
-  const cpfStr = docInfo.CPFFuncionario || "Nao informado";
+  const cpfStr = maskCpfPartial(docInfo.CPFFuncionario || "");
   const dtStr = formatBrasiliaDateTime(signInfo.DataHoraAssinatura);
   const lojaStr = docInfo.NomeLoja || docInfo.LojaID || "Grupo House 190";
 
@@ -493,43 +556,88 @@ async function stampTextTermSignature({
     color: rgb(0.35, 0.42, 0.52),
   });
 
-  // 5. Card de Validade Jurídica e Criptografia (Lei 14.063/2020)
-  const cardY = y - 62;
+  // 5. Card Completo de Validade Jurídica, Hash Integral (64 chars) e QR Code
+  const cardH = 62;
+  const cardY = Math.max(24, y - 92);
+  const cardX = 45;
+  const cardW = 505;
+  const qrSize = 52;
   targetPage.drawRectangle({
-    x: 55,
+    x: cardX,
     y: cardY,
-    width: 485,
-    height: 32,
+    width: cardW,
+    height: cardH,
     color: rgb(0.985, 0.99, 1.0),
-    borderColor: rgb(0.75, 0.82, 0.92),
-    borderWidth: 0.6,
+    borderColor: rgb(0.72, 0.8, 0.92),
+    borderWidth: 0.7,
   });
 
-  const rawHash = docInfo.HashOriginalSHA256 || "";
-  const displayHash = rawHash ? `${rawHash.slice(0, 36)}...` : "SHA-256 Registrado";
+  const rawHash = String(docInfo.HashOriginalSHA256 || "").trim();
+  const displayHash = rawHash || "SHA-256 Registrado na Trilha de Auditoria";
   const valCode = signInfo.CodigoValidacao || "VAL";
-  const ipStr = signInfo.EnderecoIP || "Dispositivo PWA";
-  const dispStr = (signInfo.DispositivoInfo || "Navegador").slice(0, 35);
+  const ipStr = signInfo.EnderecoIP || "Servidor";
+  const authMethod = String(signInfo.MetodoAutenticacao || "Login autenticado no aplicativo oficial").slice(0, 74);
+  const verifyUrl = buildPublicVerificationUrl(valCode);
+
+  drawQrCodeOnPdfPage(targetPage, verifyUrl, {
+    x: cardX + cardW - qrSize - 5,
+    y: cardY + 5,
+    size: qrSize,
+    quietZoneModules: 2,
+  });
 
   targetPage.drawText(
-    sanitizeTextForPdf(`ASSINATURA ELETRONICA AVANCADA (LEI 14.063/2020)  •  CODIGO: ${valCode}`),
+    sanitizeTextForPdf(`ASSINATURA ELETRONICA (MP 2.200-2/2001 ART. 10 §2º - LEI 14.063/2020)  |  CODIGO: ${valCode}`),
     {
-      x: 65,
-      y: cardY + 19,
-      size: 7.2,
+      x: cardX + 8,
+      y: cardY + 50,
+      size: 6.8,
       font: fontBold,
       color: rgb(0.08, 0.12, 0.3),
     }
   );
 
   targetPage.drawText(
-    sanitizeTextForPdf(`Hash SHA-256: ${displayHash}  |  IP: ${ipStr}  |  Dispositivo: ${dispStr}`),
+    sanitizeTextForPdf(`Signatario: ${nomeSignatario}  |  CPF (parcial): ${cpfStr}  |  IP: ${ipStr}`),
     {
-      x: 65,
-      y: cardY + 7,
+      x: cardX + 8,
+      y: cardY + 39,
       size: 6.2,
       font: font,
-      color: rgb(0.25, 0.32, 0.44),
+      color: rgb(0.18, 0.24, 0.34),
+    }
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(`Autenticacao: ${authMethod}`),
+    {
+      x: cardX + 8,
+      y: cardY + 29,
+      size: 6.0,
+      font: font,
+      color: rgb(0.18, 0.24, 0.34),
+    }
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(`SHA-256 Original: ${displayHash}`),
+    {
+      x: cardX + 8,
+      y: cardY + 18,
+      size: 5.5,
+      font: fontMono,
+      color: rgb(0.08, 0.4, 0.2),
+    }
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(`Verificar autenticidade: ${verifyUrl}`),
+    {
+      x: cardX + 8,
+      y: cardY + 7,
+      size: 5.6,
+      font: font,
+      color: rgb(0.24, 0.32, 0.46),
     }
   );
 }
@@ -548,12 +656,14 @@ async function stampGeneralDocumentSignature({
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const helveticaOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const helveticaMono = await pdfDoc.embedFont(StandardFonts.Courier);
 
-  const boxX = 15;
-  const boxY = 8;
-  const boxWidth = pWidth - 30;
-  const boxHeight = 60;
-  const splitX = Math.min(boxX + 195, boxX + boxWidth * 0.42);
+  const boxX = 14;
+  const boxY = 6;
+  const boxWidth = pWidth - 28;
+  const boxHeight = 70;
+  const splitX = Math.min(boxX + 150, boxX + boxWidth * 0.28);
+  const qrSize = 48;
 
   // 1. Fundo do card
   targetPage.drawRectangle({
@@ -654,43 +764,435 @@ async function stampGeneralDocumentSignature({
     },
   );
 
-  // 5. Lado Direito: Evidências Técnicas
-  const cpfStr = docInfo.CPFFuncionario || "Nao informado";
+  // 5. Lado Direito: Evidências Técnicas Completas (CPF parcial, autenticação, hash 64 chars e QR Code)
+  const cpfStr = maskCpfPartial(docInfo.CPFFuncionario || "");
+  const valCode = signInfo.CodigoValidacao || "VAL";
+  const verifyUrl = buildPublicVerificationUrl(valCode);
+  const authMethod = String(signInfo.MetodoAutenticacao || "Login autenticado no aplicativo oficial").slice(0, 62);
+
+  drawQrCodeOnPdfPage(targetPage, verifyUrl, {
+    x: boxX + boxWidth - qrSize - 5,
+    y: boxY + 4,
+    size: qrSize,
+    quietZoneModules: 1,
+  });
+
   targetPage.drawText(
-    sanitizeTextForPdf(`Signatario: ${nomeSignatario}  -  CPF: ${cpfStr}`),
+    sanitizeTextForPdf(`Signatario: ${nomeSignatario}  |  CPF: ${cpfStr}`),
     {
-      x: splitX + 10,
-      y: boxY + 32,
-      size: 6.8,
+      x: splitX + 8,
+      y: boxY + 45,
+      size: 6.4,
       font: helveticaBold,
       color: rgb(0.08, 0.12, 0.22),
     },
   );
 
   const dtStr = formatBrasiliaDateTime(signInfo.DataHoraAssinatura);
-  const ipStr = signInfo.EnderecoIP || "Dispositivo PWA";
+  const ipStr = signInfo.EnderecoIP || "Servidor";
   targetPage.drawText(
-    sanitizeTextForPdf(`Data/Hora: ${dtStr} (Brasilia)  -  IP: ${ipStr}`),
+    sanitizeTextForPdf(`Autenticacao: ${authMethod}`),
     {
-      x: splitX + 10,
-      y: boxY + 22,
-      size: 5.8,
+      x: splitX + 8,
+      y: boxY + 35,
+      size: 5.5,
       font: helvetica,
       color: rgb(0.2, 0.26, 0.36),
     },
   );
 
-  const rawHash = docInfo.HashOriginalSHA256 || "";
-  const displayHash = rawHash ? `${rawHash.slice(0, 32)}...` : "SHA-256 Registrado";
   targetPage.drawText(
-    sanitizeTextForPdf(`Hash SHA-256: ${displayHash}`),
+    sanitizeTextForPdf(`Data/Hora: ${dtStr} (Brasilia)  |  IP: ${ipStr}`),
     {
-      x: splitX + 10,
-      y: boxY + 12,
-      size: 5.5,
+      x: splitX + 8,
+      y: boxY + 26,
+      size: 5.4,
       font: helvetica,
-      color: rgb(0.1, 0.45, 0.22),
+      color: rgb(0.2, 0.26, 0.36),
     },
+  );
+
+  const rawHash = String(docInfo.HashOriginalSHA256 || "").trim();
+  const displayHash = rawHash || "SHA-256 Registrado na Trilha";
+  targetPage.drawText(
+    sanitizeTextForPdf(`SHA-256: ${displayHash}`),
+    {
+      x: splitX + 8,
+      y: boxY + 16,
+      size: 4.8,
+      font: helveticaMono,
+      color: rgb(0.08, 0.42, 0.2),
+    },
+  );
+
+  targetPage.drawText(
+    sanitizeTextForPdf(`Verificar: ${verifyUrl}`),
+    {
+      x: splitX + 8,
+      y: boxY + 6,
+      size: 4.9,
+      font: helvetica,
+      color: rgb(0.22, 0.3, 0.44),
+    },
+  );
+}
+
+/**
+ * Anexa a página final oficial de Trilha de Auditoria e Integridade Criptográfica
+ * (envio, abertura, código OTP, aceite, IP, aparelho, data/hora, hashes e QR Code).
+ */
+export async function appendAuditTrailPage({
+  pdfDoc,
+  docInfo,
+  signInfo,
+  rubricPngBytes,
+}) {
+  const page = pdfDoc.addPage([595.28, 841.89]);
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
+
+  const W = 595.28;
+  const M = 38;
+  const contentW = W - M * 2;
+  const valCode = signInfo.CodigoValidacao || "VAL";
+  const verifyUrl = buildPublicVerificationUrl(valCode);
+  const nomeSignatario = docInfo.NomeFuncionario || "Colaborador";
+  const cpfParcial = maskCpfPartial(docInfo.CPFFuncionario || "");
+  const lojaStr = docInfo.NomeLoja || docInfo.LojaID || "Grupo House 190";
+  const authMethod = signInfo.MetodoAutenticacao || "Login autenticado no aplicativo oficial";
+  const signTimeIso = signInfo.DataHoraAssinatura || nowIso();
+  const dtBrt = formatBrasiliaDateTime(signTimeIso);
+  const retentionIso = signInfo.RetencaoMinimaAte || computeRetentionUntilIso(signTimeIso, LEGAL_RETENTION_YEARS);
+  const retentionBR = formatBrasiliaDateOnly(retentionIso);
+  const termId = String(signInfo.TermoAceiteAssinaturaID || "").trim();
+
+  // 1. Cabeçalho institucional
+  page.drawRectangle({
+    x: 0,
+    y: 774,
+    width: W,
+    height: 67.89,
+    color: rgb(0.08, 0.12, 0.22),
+  });
+  page.drawText(
+    sanitizeTextForPdf("RELATORIO DE ASSINATURA ELETRONICA E TRILHA DE AUDITORIA"),
+    { x: M, y: 816, size: 11.5, font: fontBold, color: rgb(1, 1, 1) },
+  );
+  page.drawText(
+    sanitizeTextForPdf("Grupo House 190  |  MP nº 2.200-2/2001 (art. 10, §2º) · Lei nº 14.063/2020 · CLT art. 464 · LGPD"),
+    { x: M, y: 800, size: 7.5, font: font, color: rgb(0.76, 0.84, 0.96) },
+  );
+  page.drawText(
+    sanitizeTextForPdf(`CODIGO DE VALIDACAO: ${valCode}   |   GUARDA LEGAL MINIMA: 5 ANOS (ATE ${retentionBR})`),
+    { x: M, y: 785, size: 7.4, font: fontBold, color: rgb(0.62, 0.9, 0.78) },
+  );
+
+  let y = 754;
+
+  const drawSectionHeader = (title) => {
+    page.drawRectangle({
+      x: M,
+      y: y - 14,
+      width: contentW,
+      height: 16,
+      color: rgb(0.93, 0.95, 0.98),
+    });
+    page.drawText(sanitizeTextForPdf(title), {
+      x: M + 7,
+      y: y - 10,
+      size: 8.2,
+      font: fontBold,
+      color: rgb(0.1, 0.16, 0.3),
+    });
+    y -= 24;
+  };
+
+  const drawKV = (label, value, { mono = false, valueSize = 8.2 } = {}) => {
+    page.drawText(sanitizeTextForPdf(`${label}:`), {
+      x: M + 4,
+      y,
+      size: 7.8,
+      font: fontBold,
+      color: rgb(0.28, 0.34, 0.44),
+    });
+    const labelW = fontBold.widthOfTextAtSize(sanitizeTextForPdf(`${label}:`), 7.8);
+    y = drawWrappedText(page, String(value || "---"), {
+      x: M + 8 + labelW,
+      y,
+      width: contentW - labelW - 14,
+      font: mono ? fontMono : font,
+      size: valueSize,
+      lineHeight: 11.5,
+      color: rgb(0.08, 0.12, 0.2),
+    });
+    y -= 2;
+  };
+
+  // Seção 1: Identificação
+  drawSectionHeader("1. IDENTIFICACAO DO DOCUMENTO E DO SIGNATARIO");
+  drawKV("Documento", `${docInfo.Titulo || "Documento Oficial"} (${docInfo.Tipo || docInfo.Categoria || "RH"})`);
+  drawKV("Unidade / Empregador", lojaStr);
+  drawKV("Signatario", `${nomeSignatario}  |  CPF (parcial): ${cpfParcial}`);
+  drawKV("Termo de Aceite (MP 2.200-2)", termId ? `Aceite previo vinculado (${termId})` : "Aceite expresso registrado no ato da assinatura");
+  drawKV("Guarda Legal Minima", `Minimo de ${LEGAL_RETENTION_YEARS} anos — retencao assegurada ate ${retentionBR}`);
+  y -= 6;
+
+  // Seção 2: Autenticação e Rubrica
+  drawSectionHeader("2. AUTENTICACAO, DISPOSITIVO E RUBRICA CAPTURADA");
+  const authTopY = y;
+  const rubricBoxW = 152;
+  const rubricBoxH = 58;
+  const rubricBoxX = W - M - rubricBoxW;
+  const rubricBoxY = authTopY - rubricBoxH + 8;
+
+  page.drawRectangle({
+    x: rubricBoxX,
+    y: rubricBoxY,
+    width: rubricBoxW,
+    height: rubricBoxH,
+    color: rgb(0.99, 0.995, 1),
+    borderColor: rgb(0.76, 0.82, 0.9),
+    borderWidth: 0.6,
+  });
+  if (rubricPngBytes && rubricPngBytes.length > 0) {
+    try {
+      const rubricImg = await pdfDoc.embedPng(rubricPngBytes);
+      const scale = Math.min((rubricBoxW - 16) / rubricImg.width, (rubricBoxH - 22) / rubricImg.height, 1);
+      const dw = rubricImg.width * scale;
+      const dh = rubricImg.height * scale;
+      page.drawImage(rubricImg, {
+        x: rubricBoxX + (rubricBoxW - dw) / 2,
+        y: rubricBoxY + 14 + (rubricBoxH - 20 - dh) / 2,
+        width: dw,
+        height: dh,
+      });
+    } catch {}
+  }
+  page.drawText(sanitizeTextForPdf("Rubrica manuscrita capturada"), {
+    x: rubricBoxX + 18,
+    y: rubricBoxY + 4,
+    size: 6.2,
+    font: font,
+    color: rgb(0.38, 0.44, 0.54),
+  });
+
+  const leftColW = contentW - rubricBoxW - 14;
+  const drawLeftKV = (label, value) => {
+    page.drawText(sanitizeTextForPdf(`${label}:`), {
+      x: M + 4,
+      y,
+      size: 7.6,
+      font: fontBold,
+      color: rgb(0.28, 0.34, 0.44),
+    });
+    const lw = fontBold.widthOfTextAtSize(sanitizeTextForPdf(`${label}:`), 7.6);
+    y = drawWrappedText(page, String(value || "---"), {
+      x: M + 8 + lw,
+      y,
+      width: Math.max(120, leftColW - lw - 8),
+      font,
+      size: 7.8,
+      lineHeight: 11,
+      color: rgb(0.08, 0.12, 0.2),
+    });
+    y -= 2;
+  };
+
+  drawLeftKV("Meio de Autenticacao", authMethod);
+  drawLeftKV("Data/Hora Assinatura", `${dtBrt} (Brasilia)  |  ${signTimeIso}`);
+  drawLeftKV("Endereco IP", signInfo.EnderecoIP || "Registrado no servidor");
+  drawLeftKV("Aparelho / Navegador", `${signInfo.DispositivoInfo || "Dispositivo Web"} - ${String(signInfo.NavegadorInfo || "").slice(0, 75)}`);
+  y = Math.min(y, rubricBoxY - 12);
+
+  // Seção 3: Linha do Tempo Cronológica
+  drawSectionHeader("3. TRILHA CRONOLOGICA DE EVENTOS (AUDITORIA)");
+
+  const timeline = [];
+  const docCreatedAt = docInfo.DataEnvio || docInfo.DataCriacao || "";
+  if (docCreatedAt) {
+    timeline.push({
+      label: AUDIT_EVENT_LABELS.DOC_CREATED,
+      at: docCreatedAt,
+      ip: "Sistema RH",
+      detail: `Disponibilizado por ${docInfo.CriadoPor || docInfo.CriadoPorNome || "Gestao RH"}`,
+    });
+  }
+
+  const serverEvents = Array.isArray(signInfo.AuditEvents) ? signInfo.AuditEvents : [];
+  for (const ev of serverEvents) {
+    const et = String(ev.eventType || "");
+    if (et === "DOC_CREATED" || et === "DOC_SIGNED" || et === "PADES_SEALED") continue;
+    const meta = ev.metadata || {};
+    let detail = "";
+    if (et === "DOC_OPENED") detail = "Documento aberto e exibido integralmente ao titular";
+    else if (et === "OTP_SENT") detail = `Codigo enviado via ${meta.channel === "email" ? "E-mail" : "WhatsApp"} (${meta.destinationMasked || "contato RH"})`;
+    else if (et === "OTP_VERIFIED") detail = `Codigo OTP validado com sucesso (${meta.destinationMasked || "contato RH"})`;
+    else if (et === "TERMS_ACCEPTED") detail = "Termo de Adesao a Assinatura Eletronica aceito";
+    timeline.push({
+      label: AUDIT_EVENT_LABELS[et] || et,
+      at: ev.occurredAt || "",
+      ip: ev.ip || signInfo.EnderecoIP || "---",
+      detail,
+    });
+  }
+
+  // Fallback se eventos individuais de OTP vierem direto no signInfo
+  if (signInfo.OtpVerificadoEm && !serverEvents.some((e) => e.eventType === "OTP_VERIFIED")) {
+    timeline.push({
+      label: AUDIT_EVENT_LABELS.OTP_VERIFIED,
+      at: signInfo.OtpVerificadoEm,
+      ip: signInfo.EnderecoIP || "---",
+      detail: `Codigo validado via ${signInfo.OtpCanal === "email" ? "E-mail" : "WhatsApp"} (${signInfo.OtpDestinoMascarado || "contato RH"})`,
+    });
+  }
+
+  timeline.push({
+    label: AUDIT_EVENT_LABELS.DOC_SIGNED,
+    at: signTimeIso,
+    ip: signInfo.EnderecoIP || "---",
+    detail: `Aceite irrevogavel confirmado com rubrica e ${authMethod}`,
+  });
+
+  for (const item of timeline.slice(0, 8)) {
+    if (y < 235) break;
+    const atText = item.at ? `${formatBrasiliaDateTime(item.at)} BRT (${String(item.at).slice(0, 19)}Z)` : "---";
+    page.drawCircle({
+      x: M + 8,
+      y: y + 2,
+      size: 2.6,
+      color: rgb(0.08, 0.35, 0.68),
+    });
+    page.drawText(sanitizeTextForPdf(item.label), {
+      x: M + 16,
+      y,
+      size: 8.0,
+      font: fontBold,
+      color: rgb(0.08, 0.14, 0.26),
+    });
+    y -= 10.5;
+    y = drawWrappedText(page, `${atText}  |  IP: ${item.ip || "---"}  |  ${item.detail || ""}`, {
+      x: M + 16,
+      y,
+      width: contentW - 22,
+      font,
+      size: 7.2,
+      lineHeight: 10.2,
+      color: rgb(0.28, 0.34, 0.44),
+    });
+    y -= 5;
+  }
+
+  // Seção 4: Integridade Criptográfica e QR Code Público (bloco fixo inferior)
+  const cryptoBoxH = 156;
+  const cryptoBoxY = 44;
+  page.drawRectangle({
+    x: M,
+    y: cryptoBoxY,
+    width: contentW,
+    height: cryptoBoxH,
+    color: rgb(0.975, 0.985, 1.0),
+    borderColor: rgb(0.68, 0.78, 0.9),
+    borderWidth: 0.8,
+  });
+
+  page.drawRectangle({
+    x: M,
+    y: cryptoBoxY + cryptoBoxH - 18,
+    width: contentW,
+    height: 18,
+    color: rgb(0.1, 0.16, 0.3),
+  });
+  page.drawText(
+    sanitizeTextForPdf("4. INTEGRIDADE CRIPTOGRAFICA (SHA-256), SELO DIGITAL PAdES E VERIFICACAO PUBLICA"),
+    { x: M + 8, y: cryptoBoxY + cryptoBoxH - 12.5, size: 7.8, font: fontBold, color: rgb(1, 1, 1) },
+  );
+
+  const bigQrSize = 96;
+  const bigQrX = M + contentW - bigQrSize - 12;
+  const bigQrY = cryptoBoxY + 26;
+  drawQrCodeOnPdfPage(page, verifyUrl, {
+    x: bigQrX,
+    y: bigQrY,
+    size: bigQrSize,
+    quietZoneModules: 2,
+  });
+  page.drawText(sanitizeTextForPdf("Escaneie para verificar"), {
+    x: bigQrX + 12,
+    y: bigQrY - 10,
+    size: 6.6,
+    font: fontBold,
+    color: rgb(0.16, 0.24, 0.38),
+  });
+
+  const textColW = contentW - bigQrSize - 32;
+  let cy = cryptoBoxY + cryptoBoxH - 32;
+  const origHash = String(docInfo.HashOriginalSHA256 || "Nao informado").trim();
+
+  page.drawText(sanitizeTextForPdf("Hash SHA-256 do Documento Original (integral — 64 caracteres):"), {
+    x: M + 10,
+    y: cy,
+    size: 7.3,
+    font: fontBold,
+    color: rgb(0.18, 0.24, 0.34),
+  });
+  cy -= 11;
+  page.drawText(sanitizeTextForPdf(origHash), {
+    x: M + 10,
+    y: cy,
+    size: 6.4,
+    font: fontMono,
+    color: rgb(0.06, 0.38, 0.18),
+  });
+  cy -= 16;
+
+  page.drawText(sanitizeTextForPdf("Hash SHA-256 do Documento Assinado / Selo Digital PAdES (e-CNPJ A1):"), {
+    x: M + 10,
+    y: cy,
+    size: 7.3,
+    font: fontBold,
+    color: rgb(0.18, 0.24, 0.34),
+  });
+  cy -= 10.5;
+  cy = drawWrappedText(
+    page,
+    "O Hash SHA-256 do arquivo final assinado (e do selo criptografico PAdES e-CNPJ A1, quando aplicado) e calculado sobre os bytes finais deste PDF e mantido no cofre imutavel do sistema por no minimo 5 anos. Para conferir a integridade byte a byte, acesse o link ou QR Code ao lado e envie este PDF.",
+    {
+      x: M + 10,
+      y: cy,
+      width: textColW,
+      font,
+      size: 6.9,
+      lineHeight: 9.8,
+      color: rgb(0.24, 0.3, 0.4),
+    },
+  );
+  cy -= 6;
+
+  page.drawText(sanitizeTextForPdf("Link publico de verificacao (sem necessidade de login):"), {
+    x: M + 10,
+    y: cy,
+    size: 7.2,
+    font: fontBold,
+    color: rgb(0.08, 0.16, 0.34),
+  });
+  cy -= 10;
+  drawWrappedText(page, verifyUrl, {
+    x: M + 10,
+    y: cy,
+    width: textColW,
+    font: fontMono,
+    size: 6.4,
+    lineHeight: 9.2,
+    color: rgb(0.08, 0.28, 0.62),
+  });
+
+  // Rodapé legal
+  page.drawText(
+    sanitizeTextForPdf(
+      `Documento emitido eletronicamente pelo sistema Gestao de Folgas 3.0 / Grupo House 190. Validador ${valCode}.`
+    ),
+    { x: M, y: 24, size: 6.5, font, color: rgb(0.45, 0.5, 0.58) },
   );
 }
 
@@ -842,6 +1344,14 @@ export async function generateSignedPdf({
       startY: textY - 20,
     });
   }
+
+  // Anexa a página final oficial de Trilha de Auditoria e Integridade Criptográfica
+  await appendAuditTrailPage({
+    pdfDoc,
+    docInfo,
+    signInfo,
+    rubricPngBytes,
+  });
 
   const finalPdfBytes = await pdfDoc.save();
   const finalPdfBase64 = uint8ArrayToBase64(finalPdfBytes);
@@ -1713,18 +2223,30 @@ export function createDocumentsHandlers() {
 
       const rubricBytes = base64ToUint8Array(rubricBase64);
 
-      // Metadados técnicos informados pelo cliente
+      // Metadados técnicos informados pelo cliente + evidências OTP do servidor
+      const retentionUntil = computeRetentionUntilIso(signTime, LEGAL_RETENTION_YEARS);
+      const otpProofToken = String(signPayload.OtpProofToken || "").trim();
       const signInfo = {
         CodigoValidacao: validationCode,
         DataHoraAssinatura: signTime,
         TimestampUTC: timestampUtc,
-        EnderecoIP: String(signPayload.EnderecoIP || "Dispositivo Seguro"),
+        EnderecoIP: String(signPayload.ServerIP || signPayload.EnderecoIP || "Dispositivo Seguro"),
         DispositivoInfo: String(signPayload.DispositivoInfo || "Navegador Web / Mobile"),
         NavegadorInfo: String(signPayload.NavegadorInfo || globalThis.navigator?.userAgent || ""),
+        MetodoAutenticacao: String(
+          signPayload.MetodoAutenticacao ||
+          (otpProofToken ? "Login autenticado + Código OTP verificado" : "Login autenticado no aplicativo oficial"),
+        ),
+        OtpCanal: String(signPayload.OtpCanal || ""),
+        OtpDestinoMascarado: String(signPayload.OtpDestinoMascarado || ""),
+        OtpVerificadoEm: String(signPayload.OtpVerificadoEm || ""),
+        TermoAceiteAssinaturaID: String(signPayload.TermoAceiteAssinaturaID || ""),
+        AuditEvents: Array.isArray(signPayload.AuditEvents) ? signPayload.AuditEvents : [],
+        RetencaoMinimaAte: retentionUntil,
       };
 
-      // Geração do PDF final e cálculo dos hashes
-      const signedPdfResult = await generateSignedPdf({
+      // Geração do PDF com carimbo completo + QR Code + página final de Trilha de Auditoria
+      const preSealPdfResult = await generateSignedPdf({
         originalPdfBytes,
         originalText: doc.ConteudoTexto,
         docInfo: doc,
@@ -1732,11 +2254,59 @@ export function createDocumentsHandlers() {
         rubricPngBytes: rubricBytes,
       });
 
+      const signatureId = `ASS_${await sha256Hex(`${docId}|${doc.HashOriginalSHA256 || ""}|${doc.AssinaturaID || ""}`)}`;
+
+      // Selagem criptográfica PAdES (e-CNPJ A1) + gravação no Vault permanente de 5 anos no Cloudflare Worker
+      let sealedPdfBase64 = preSealPdfResult.finalPdfBase64;
+      let hashPreSealSha256 = preSealPdfResult.finalHashSha256;
+      let hashFinalSha256 = preSealPdfResult.finalHashSha256;
+      let padesSigned = false;
+      let padesMeta = null;
+      let serverAuditTrail = signInfo.AuditEvents;
+      let serverSignedAt = signTime;
+      let serverRetentionUntil = retentionUntil;
+      let serverIp = signInfo.EnderecoIP;
+
+      if (otpProofToken && runtime.auth?.currentUser?.uid && typeof fetch === "function") {
+        const sealResp = await requestWorker(
+          "/documents/seal",
+          {
+            docId,
+            signatureId,
+            validationCode,
+            otpProofToken,
+            pdfBase64: preSealPdfResult.finalPdfBase64,
+            hashOriginalSha256: doc.HashOriginalSHA256 || hashPreSealSha256,
+            storeId: doc.LojaID || profile.LojaID || "",
+            storeName: doc.NomeLoja || profile.NomeLoja || "Grupo House 190",
+            docTitle: doc.Titulo || "Documento",
+            docType: doc.Tipo || doc.Categoria || "Documento",
+            signerName: doc.NomeFuncionario || profile.Nome || "Colaborador",
+            signerCpf: doc.CPFFuncionario || "",
+            deviceInfo: signInfo.DispositivoInfo,
+            acceptanceTermId: signInfo.TermoAceiteAssinaturaID,
+          },
+          { timeout: 30000 },
+        );
+        if (sealResp?.sealedPdfBase64) {
+          sealedPdfBase64 = sealResp.sealedPdfBase64;
+        }
+        hashPreSealSha256 = sealResp?.hashPreSealSha256 || hashPreSealSha256;
+        hashFinalSha256 = sealResp?.hashFinalSha256 || hashFinalSha256;
+        padesSigned = Boolean(sealResp?.padesSigned);
+        padesMeta = sealResp?.padesMeta || null;
+        if (Array.isArray(sealResp?.auditTrail)) serverAuditTrail = sealResp.auditTrail;
+        if (sealResp?.signedAt) serverSignedAt = sealResp.signedAt;
+        if (sealResp?.retentionUntil) serverRetentionUntil = sealResp.retentionUntil;
+        if (sealResp?.serverIp) serverIp = sealResp.serverIp;
+        if (sealResp?.authMethod) signInfo.MetodoAutenticacao = sealResp.authMethod;
+      }
+
       let finalDriveUpload = null;
-      if (runtime.auth?.currentUser?.uid && typeof fetch === "function" && signedPdfResult.finalPdfBase64) {
+      if (runtime.auth?.currentUser?.uid && typeof fetch === "function" && sealedPdfBase64) {
         try {
           finalDriveUpload = await uploadPrivateDocumentToDrive({
-            dataUrl: signedPdfResult.finalPdfBase64,
+            dataUrl: sealedPdfBase64,
             mimeType: "application/pdf",
             fileName: `${doc.Titulo || docId}_assinado.pdf`,
             category: "assinado",
@@ -1754,24 +2324,39 @@ export function createDocumentsHandlers() {
         }
       }
 
-      const signatureId = `ASS_${await sha256Hex(`${docId}|${doc.HashOriginalSHA256 || ""}|${doc.AssinaturaID || ""}`)}`;
       const signatureRecord = {
         AssinaturaID: signatureId,
         DocumentoID: docId,
+        TituloDocumento: doc.Titulo || "",
+        TipoDocumento: doc.Tipo || doc.Categoria || "Documento",
+        NomeLoja: doc.NomeLoja || profile.NomeLoja || "",
         FuncionarioID: doc.FuncionarioID,
         NomeSignatario: doc.NomeFuncionario || profile.Nome,
-        CPFSignatario: doc.CPFFuncionario || "",
+        CPFSignatario: maskCpfPartial(doc.CPFFuncionario || ""),
         LojaID: doc.LojaID,
-        DataHoraAssinatura: signTime,
+        DataHoraAssinatura: serverSignedAt,
         TimestampUTC: timestampUtc,
-        EnderecoIP: signInfo.EnderecoIP,
+        EnderecoIP: serverIp,
         DispositivoInfo: signInfo.DispositivoInfo,
         NavegadorInfo: signInfo.NavegadorInfo,
+        MetodoAutenticacao: signInfo.MetodoAutenticacao,
+        OtpCanal: signInfo.OtpCanal,
+        OtpDestinoMascarado: signInfo.OtpDestinoMascarado,
+        OtpVerificadoEm: signInfo.OtpVerificadoEm,
+        TermoAceiteAssinaturaID: signInfo.TermoAceiteAssinaturaID,
         AssinaturaRubricaBase64: rubricBase64,
-        HashDocumentoFinalSHA256: signedPdfResult.finalHashSha256,
-        HashOriginalSHA256: doc.HashOriginalSHA256,
+        HashOriginalSHA256: doc.HashOriginalSHA256 || "",
+        HashPreSeloSHA256: hashPreSealSha256,
+        HashDocumentoFinalSHA256: hashFinalSha256,
+        PAdESAssinado: padesSigned,
+        PAdESSubject: padesMeta?.subject || "",
+        PAdESCnpj: padesMeta?.cnpj || "",
+        PAdESIssuer: padesMeta?.issuer || "",
+        PAdESValidUntil: padesMeta?.validUntil || "",
+        RetencaoMinimaAte: serverRetentionUntil,
+        TrilhaAuditoria: serverAuditTrail,
         CodigoValidacao: validationCode,
-        ArquivoFinalBase64: finalDriveUpload ? "" : signedPdfResult.finalPdfBase64,
+        ArquivoFinalBase64: finalDriveUpload ? "" : sealedPdfBase64,
         ...(finalDriveUpload
           ? {
               ArquivoFinalUrl: finalDriveUpload.url,
@@ -1784,11 +2369,11 @@ export function createDocumentsHandlers() {
       // A single acknowledged server update cannot leave an orphan signature.
       const updatedDoc = await commitSignature(runtime, doc, signatureRecord, {
         Status: "Assinado",
-        DataAssinatura: signTime,
+        DataAssinatura: serverSignedAt,
         AssinaturaID: signatureId,
-        HashDocumentoFinalSHA256: signedPdfResult.finalHashSha256,
+        HashDocumentoFinalSHA256: hashFinalSha256,
         CodigoValidacao: validationCode,
-        ArquivoFinalBase64: finalDriveUpload ? "" : signedPdfResult.finalPdfBase64,
+        ArquivoFinalBase64: finalDriveUpload ? "" : sealedPdfBase64,
       }, ownerUid);
 
       const returnDoc = finalDriveUpload
@@ -1797,8 +2382,14 @@ export function createDocumentsHandlers() {
             ArquivoFinalUrl: finalDriveUpload.url,
             ArquivoFinalDriveFileID: finalDriveUpload.fileId,
             ArquivoFinalStorage: "Google Drive",
+            PAdESAssinado: padesSigned,
+            RetencaoMinimaAte: serverRetentionUntil,
           }
-        : updatedDoc;
+        : {
+            ...updatedDoc,
+            PAdESAssinado: padesSigned,
+            RetencaoMinimaAte: serverRetentionUntil,
+          };
 
       // The signature receipt must not wait for a secondary notification write.
       if (runtime.auth?.currentUser?.uid === ownerUid) void createNotification({
@@ -1812,12 +2403,155 @@ export function createDocumentsHandlers() {
       return success({
         documento: returnDoc,
         assinatura: signatureRecord,
-        pdfBase64: signedPdfResult.finalPdfBase64,
+        pdfBase64: sealedPdfBase64,
+        padesSigned,
+        padesMeta,
+        retentionUntil: serverRetentionUntil,
       });
     },
 
     /**
-     * Exclusão de documento pendente
+     * Assinatura única do Termo de Adesão e Aceite para Assinatura Eletrônica (MP 2.200-2/2001 art. 10 §2º)
+     */
+    async documentsAcceptElectronicTerm(args) {
+      const [payload] = args || [];
+      assert(payload && typeof payload === "object", "Dados do aceite são obrigatórios.");
+      const rubricBase64 = String(payload.RubricaBase64 || "").trim();
+      assert(rubricBase64, "Desenhe sua rubrica para confirmar o Termo de Aceite.");
+      const otpProofToken = String(payload.OtpProofToken || "").trim();
+      assert(otpProofToken, "Valide o código OTP enviado ao seu contato do RH antes de confirmar o termo.");
+
+      const profile = await runtime.requireProfile();
+      const ownerUid = runtime.auth?.currentUser?.uid;
+      assert(ownerUid, "Sua sessão expirou. Entre novamente antes de confirmar o termo.");
+
+      const empId = String(profile.FuncionarioID || "").trim();
+      assert(empId, "Cadastro de colaborador não vinculado à sua conta.");
+      const employee = await runtime.getById("Funcionarios", empId).catch(() => null);
+      const nomeEmp = String(employee?.Nome || profile.Nome || "Colaborador").trim();
+      const cpfRaw = String(employee?.CPF || "").trim();
+      const cpfMasked = maskCpfPartial(cpfRaw);
+      const lojaId = String(employee?.LojaID || profile.LojaID || "").trim();
+      const lojaNome = String(employee?.NomeLoja || profile.NomeLoja || "Grupo House 190").trim();
+
+      const signTime = nowIso();
+      const validationCode = generateValidationCode();
+      const retentionUntil = computeRetentionUntilIso(signTime, LEGAL_RETENTION_YEARS);
+      const termText = buildAcceptanceTermText({
+        employeeName: nomeEmp,
+        cpfMasked,
+        storeName: lojaNome,
+        dateBR: formatBrasiliaDateOnly(signTime),
+      });
+      const hashOriginal = await sha256Hex(termText);
+
+      const signInfo = {
+        CodigoValidacao: validationCode,
+        DataHoraAssinatura: signTime,
+        TimestampUTC: Date.now(),
+        EnderecoIP: String(payload.ServerIP || payload.EnderecoIP || "Servidor"),
+        DispositivoInfo: String(payload.DispositivoInfo || "Navegador Web / Mobile"),
+        NavegadorInfo: String(payload.NavegadorInfo || globalThis.navigator?.userAgent || ""),
+        MetodoAutenticacao: String(payload.MetodoAutenticacao || "Login autenticado + Código OTP verificado"),
+        OtpCanal: String(payload.OtpCanal || ""),
+        OtpDestinoMascarado: String(payload.OtpDestinoMascarado || ""),
+        OtpVerificadoEm: String(payload.OtpVerificadoEm || signTime),
+        TermoAceiteAssinaturaID: `TERMO-${empId}`,
+        AuditEvents: Array.isArray(payload.AuditEvents) ? payload.AuditEvents : [],
+        RetencaoMinimaAte: retentionUntil,
+      };
+
+      const docInfo = {
+        DocumentoID: ELECTRONIC_SIGNATURE_TERM_DOC_ID,
+        Titulo: `Termo de Adesão à Assinatura Eletrônica (v${ELECTRONIC_SIGNATURE_TERM_VERSION})`,
+        Tipo: "Termo de Aceite Eletrônico",
+        Categoria: "Termos",
+        FuncionarioID: empId,
+        NomeFuncionario: nomeEmp,
+        CPFFuncionario: cpfRaw,
+        LojaID: lojaId,
+        NomeLoja: lojaNome,
+        ConteudoTexto: termText,
+        HashOriginalSHA256: hashOriginal,
+        DataEnvio: signTime,
+        CriadoPor: "Grupo House 190",
+      };
+
+      const preSealPdf = await generateSignedPdf({
+        originalPdfBytes: null,
+        originalText: termText,
+        docInfo,
+        signInfo,
+        rubricPngBytes: base64ToUint8Array(rubricBase64),
+      });
+
+      const sealResp = await requestWorker(
+        "/documents/seal",
+        {
+          docId: ELECTRONIC_SIGNATURE_TERM_DOC_ID,
+          validationCode,
+          otpProofToken,
+          isAcceptanceTerm: true,
+          pdfBase64: preSealPdf.finalPdfBase64,
+          hashOriginalSha256: hashOriginal,
+          storeId: lojaId,
+          storeName: lojaNome,
+          docTitle: docInfo.Titulo,
+          docType: docInfo.Tipo,
+          signerName: nomeEmp,
+          signerCpf: cpfRaw,
+          deviceInfo: signInfo.DispositivoInfo,
+        },
+        { timeout: 30000 },
+      );
+
+      const finalPdfBase64 = sealResp?.sealedPdfBase64 || preSealPdf.finalPdfBase64;
+      const termId = String(sealResp?.termId || `TERM_${validationCode}`);
+
+      let driveUpload = null;
+      if (finalPdfBase64 && typeof fetch === "function") {
+        try {
+          driveUpload = await uploadPrivateDocumentToDrive({
+            dataUrl: finalPdfBase64,
+            mimeType: "application/pdf",
+            fileName: `Termo_Assinatura_Eletronica_${nomeEmp.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`,
+            category: "assinado",
+            employeeId: empId,
+            storeId: lojaId,
+            docId: termId,
+          });
+        } catch (err) {
+          console.warn("[documents] Falha ao arquivar Termo de Aceite no Drive:", err?.message || err);
+        }
+      }
+
+      // Persiste vínculo no cadastro do colaborador (melhor esforço se regra RTDB permitir)
+      try {
+        await runtime.patch("Funcionarios", empId, {
+          TermoAssinaturaEletronicaCiente: true,
+          TermoAssinaturaEletronicaData: sealResp?.signedAt || signTime,
+          TermoAssinaturaEletronicaID: termId,
+          TermoAssinaturaEletronicaVersao: ELECTRONIC_SIGNATURE_TERM_VERSION,
+          TermoAssinaturaEletronicaCodigo: validationCode,
+          DataAtualizacao: nowIso(),
+        });
+      } catch (patchErr) {
+        console.warn("[documents] Espelho do Termo em Funcionarios aguardando deploy de regras:", patchErr?.message || patchErr);
+      }
+
+      return success({
+        termId,
+        validationCode,
+        acceptedAt: sealResp?.signedAt || signTime,
+        retentionUntil: sealResp?.retentionUntil || retentionUntil,
+        padesSigned: Boolean(sealResp?.padesSigned),
+        driveFileId: driveUpload?.fileId || "",
+        pdfBase64: finalPdfBase64,
+      });
+    },
+
+    /**
+     * Exclusão de documento pendente (trava legal de guarda mínima de 5 anos para assinados)
      */
     async documentsDelete(args) {
       const [documentoId] = args || [];
@@ -1833,7 +2567,7 @@ export function createDocumentsHandlers() {
       assert(doc, "Documento não encontrado.");
       assert(
         doc.Status === "Pendente",
-        "Documentos já assinados possuem valor jurídico pericial e não podem ser excluídos.",
+        "Documentos já assinados possuem guarda legal obrigatória mínima de 5 anos (MP 2.200-2/2001 e CLT) e não podem ser excluídos.",
       );
 
       await runtime.delete("Documentos", documentoId);
@@ -1841,41 +2575,105 @@ export function createDocumentsHandlers() {
     },
 
     /**
-     * Validação pública ou pericial por código ou Hash
+     * Validação pública ou pericial por código ou Hash (consulta cofre D1 do Worker + fallback RTDB)
      */
     async documentsVerify(args) {
       const [codeOrHash] = args || [];
       const term = String(codeOrHash || "").trim();
       assert(term, "Código de validação ou Hash SHA-256 é obrigatório.");
 
-      const profile = await runtime.requireProfile();
-      const allSigs = await runtime.list("DocumentosAssinaturas", { profile });
+      // 1. Consulta prioritária no cofre permanente (Cloudflare D1 — funciona com ou sem login)
+      try {
+        const workerRes = await requestWorker(
+          "/documents/verify",
+          { code: term, hash: term },
+          { public: true, timeout: 12000 },
+        );
+        if (workerRes?.valido && workerRes?.assinatura) {
+          const a = workerRes.assinatura;
+          return success({
+            valido: true,
+            matchedBy: workerRes.matchedBy || "codigo_validacao",
+            legado: Boolean(workerRes.legado),
+            assinatura: {
+              CodigoValidacao: a.codigoValidacao,
+              Titulo: a.titulo,
+              Tipo: a.tipo,
+              Unidade: a.unidade,
+              NomeSignatario: a.nomeSignatario,
+              CPFSignatario: a.cpfParcial,
+              MetodoAutenticacao: a.metodoAutenticacao,
+              OtpCanal: a.otpCanal,
+              OtpDestinoMascarado: a.otpDestinoMascarado,
+              OtpVerificadoEm: a.otpVerificadoEm,
+              TermoAceiteVinculado: a.termoAceiteVinculado,
+              DataHoraAssinatura: a.assinadoEm,
+              HashOriginalSHA256: a.hashOriginalSha256,
+              HashPreSeloSHA256: a.hashPreSeloSha256,
+              HashDocumentoFinalSHA256: a.hashFinalSha256,
+              PAdESAssinado: Boolean(a.padesAssinado),
+              PAdESEmpresa: a.padesEmpresa,
+              PAdESCnpj: a.padesCnpj,
+              PAdESEmissor: a.padesEmissor,
+              PAdESValidoAte: a.padesValidoAte,
+              EnderecoIP: a.enderecoIp,
+              Dispositivo: a.dispositivo,
+              RetencaoMinimaAte: a.retencaoMinimaAte,
+              TrilhaAuditoria: Array.isArray(a.trilhaAuditoria) ? a.trilhaAuditoria : [],
+            },
+          });
+        }
+      } catch (workerErr) {
+        console.warn("[documents] Fallback RTDB na verificação:", workerErr?.message || workerErr);
+      }
 
-      const found = allSigs.find(
-        (s) =>
-          String(s.CodigoValidacao || "").toUpperCase() === term.toUpperCase() ||
-          String(s.HashDocumentoFinalSHA256 || "").toLowerCase() === term.toLowerCase() ||
-          String(s.HashOriginalSHA256 || "").toLowerCase() === term.toLowerCase(),
-      );
+      // 2. Fallback RTDB quando autenticado
+      if (runtime.auth?.currentUser) {
+        const profile = await runtime.requireProfile();
+        const allSigs = await runtime.list("DocumentosAssinaturas", { profile });
 
-      if (!found) {
-        return success({
-          valido: false,
-          mensagem: "Nenhum documento com este código ou Hash foi localizado.",
-        });
+        const found = allSigs.find(
+          (s) =>
+            String(s.CodigoValidacao || "").toUpperCase() === term.toUpperCase() ||
+            String(s.HashDocumentoFinalSHA256 || "").toLowerCase() === term.toLowerCase() ||
+            String(s.HashPreSeloSHA256 || "").toLowerCase() === term.toLowerCase() ||
+            String(s.HashOriginalSHA256 || "").toLowerCase() === term.toLowerCase(),
+        );
+
+        if (found) {
+          return success({
+            valido: true,
+            assinatura: {
+              CodigoValidacao: found.CodigoValidacao,
+              Titulo: found.TituloDocumento || "Documento Assinado",
+              Tipo: found.TipoDocumento || "Documento",
+              Unidade: found.NomeLoja || found.LojaID || "Grupo House 190",
+              NomeSignatario: found.NomeSignatario,
+              CPFSignatario: maskCpfPartial(found.CPFSignatario || ""),
+              MetodoAutenticacao: found.MetodoAutenticacao || "Login autenticado no aplicativo oficial",
+              OtpCanal: found.OtpCanal || "",
+              OtpDestinoMascarado: found.OtpDestinoMascarado || "",
+              OtpVerificadoEm: found.OtpVerificadoEm || "",
+              TermoAceiteVinculado: found.TermoAceiteAssinaturaID || "",
+              DataHoraAssinatura: found.DataHoraAssinatura,
+              HashOriginalSHA256: found.HashOriginalSHA256 || "",
+              HashPreSeloSHA256: found.HashPreSeloSHA256 || "",
+              HashDocumentoFinalSHA256: found.HashDocumentoFinalSHA256 || "",
+              PAdESAssinado: Boolean(found.PAdESAssinado),
+              PAdESEmpresa: found.PAdESSubject || "",
+              PAdESCnpj: found.PAdESCnpj || "",
+              PAdESEmissor: found.PAdESIssuer || "",
+              RetencaoMinimaAte: found.RetencaoMinimaAte || computeRetentionUntilIso(found.DataHoraAssinatura),
+              EnderecoIP: found.EnderecoIP || "",
+              TrilhaAuditoria: Array.isArray(found.TrilhaAuditoria) ? found.TrilhaAuditoria : [],
+            },
+          });
+        }
       }
 
       return success({
-        valido: true,
-        assinatura: {
-          CodigoValidacao: found.CodigoValidacao,
-          NomeSignatario: found.NomeSignatario,
-          CPFSignatario: found.CPFSignatario,
-          DataHoraAssinatura: found.DataHoraAssinatura,
-          HashDocumentoFinalSHA256: found.HashDocumentoFinalSHA256,
-          HashOriginalSHA256: found.HashOriginalSHA256,
-          EnderecoIP: found.EnderecoIP,
-        },
+        valido: false,
+        mensagem: "Nenhum documento com este código ou Hash SHA-256 foi localizado.",
       });
     },
 

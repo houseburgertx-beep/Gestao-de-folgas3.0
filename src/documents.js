@@ -5,6 +5,16 @@
 
 import { DOCUMENT_TEMPLATES, sha256Hex, parseBatchPayrollPdf, formatMonthLabel } from "./core/api-documents.js";
 import { uuid } from "./core/utils.js";
+import { requestWorker } from "./core/worker-client.js";
+import {
+  AUDIT_EVENT_LABELS,
+  ELECTRONIC_SIGNATURE_TERM_DOC_ID,
+  ELECTRONIC_SIGNATURE_TERM_VERSION,
+  buildAcceptanceTermText,
+  buildPublicVerificationUrl,
+  buildQrSvg,
+  maskCpfPartial,
+} from "./core/signature-compliance.js";
 import {
   inferMimeTypeFromDataUrl,
   isGoogleDriveUrl,
@@ -1644,6 +1654,446 @@ export async function renderPdfToContainer(containerEl, base64Pdf, blobUrl = "")
  * Abre o Modal de Leitura Obrigatória e Assinatura Eletrônica
  */
 let signingDialogVersion = 0;
+
+/**
+ * Monta o bloco reutilizável de autenticação OTP (WhatsApp ou E-mail cadastrado no RH).
+ */
+function buildOtpSectionHtml(channels = [], prefix = "docOtp", { workerUnavailable = false } = {}) {
+  const wa = channels.find((c) => c.channel === "whatsapp" && c.available);
+  const email = channels.find((c) => c.channel === "email" && c.available);
+  const anyAvailable = Boolean(wa || email || workerUnavailable);
+  const defaultChannel = wa ? "whatsapp" : email ? "email" : "whatsapp";
+  const channelOptions = [];
+  if (wa) {
+    channelOptions.push(
+      `<option value="whatsapp">WhatsApp cadastrado no RH (${esc(wa.destinationMasked)})</option>`,
+    );
+  }
+  if (email) {
+    channelOptions.push(
+      `<option value="email">E-mail cadastrado no RH (${esc(email.destinationMasked)})</option>`,
+    );
+  }
+  if (!channelOptions.length) {
+    channelOptions.push(
+      `<option value="whatsapp">${workerUnavailable ? "WhatsApp cadastrado no RH (tentar enviar)" : "WhatsApp cadastrado no RH (não localizado)"}</option>`,
+    );
+  }
+
+  const warningHtml = workerUnavailable
+    ? `<p class="doc-otp-warning">A conexão inicial com o servidor de autenticação oscilou. Toque em "Enviar código" para tentar novamente.</p>`
+    : !anyAvailable
+      ? `<p class="doc-otp-warning">Nenhum telefone WhatsApp válido foi encontrado no seu cadastro do RH. Solicite à gerência a atualização do seu número para receber o código.</p>`
+      : "";
+
+  return `
+    <div id="${prefix}Section" class="doc-otp-box">
+      <div class="doc-otp-head">
+        <div>
+          <span class="doc-otp-eyebrow">AUTENTICAÇÃO EM 2 ETAPAS (MP 2.200-2/2001)</span>
+          <strong>Confirmar identidade com código de uso único</strong>
+        </div>
+        <span id="${prefix}Badge" class="doc-otp-badge pending">Pendente</span>
+      </div>
+      ${warningHtml}
+      <div class="doc-otp-controls">
+        <label class="doc-otp-channel-label">
+          Canal cadastrado no RH
+          <select id="${prefix}Channel" class="doc-otp-select" ${channelOptions.length <= 1 ? "" : ""}>
+            ${channelOptions.join("")}
+          </select>
+        </label>
+        <button type="button" id="${prefix}SendBtn" class="btn btn-secondary doc-otp-send-btn" data-default-channel="${esc(defaultChannel)}" ${!anyAvailable ? "disabled" : ""}>
+          Enviar código
+        </button>
+      </div>
+      <div id="${prefix}VerifyRow" class="doc-otp-verify-row hidden">
+        <input
+          type="text"
+          id="${prefix}CodeInput"
+          class="doc-otp-input"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="6"
+          placeholder="000000"
+          aria-label="Código numérico de 6 dígitos"
+        />
+        <button type="button" id="${prefix}VerifyBtn" class="btn btn-primary doc-otp-verify-btn">
+          Validar código
+        </button>
+      </div>
+      <p id="${prefix}StatusMsg" class="doc-otp-status"></p>
+    </div>
+  `;
+}
+
+/**
+ * Conecta os eventos do fluxo OTP (solicitação + cooldown + validação) a um modal.
+ */
+function bindOtpWidget({
+  root,
+  prefix = "docOtp",
+  docId,
+  docTitle,
+  onVerified,
+}) {
+  const sendBtn = $(`#${prefix}SendBtn`, root);
+  const channelSelect = $(`#${prefix}Channel`, root);
+  const verifyRow = $(`#${prefix}VerifyRow`, root);
+  const codeInput = $(`#${prefix}CodeInput`, root);
+  const verifyBtn = $(`#${prefix}VerifyBtn`, root);
+  const statusMsg = $(`#${prefix}StatusMsg`, root);
+  const badge = $(`#${prefix}Badge`, root);
+
+  const otpState = {
+    otpId: "",
+    verified: false,
+    otpProofToken: "",
+    authMethod: "",
+    channel: "",
+    destinationMasked: "",
+    verifiedAt: "",
+    serverIp: "",
+    events: [],
+  };
+
+  let cooldownTimer = null;
+  let cooldownLeft = 0;
+
+  const stopTimer = () => {
+    if (cooldownTimer) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+    }
+  };
+
+  const startCooldown = (seconds) => {
+    stopTimer();
+    cooldownLeft = Math.max(1, Number(seconds || 45));
+    const renderBtn = () => {
+      if (!sendBtn) return;
+      if (otpState.verified) {
+        sendBtn.disabled = true;
+        sendBtn.textContent = "Validado";
+        return;
+      }
+      if (cooldownLeft > 0) {
+        sendBtn.disabled = true;
+        sendBtn.textContent = `Reenviar (${cooldownLeft}s)`;
+      } else {
+        sendBtn.disabled = false;
+        sendBtn.textContent = "Reenviar código";
+        stopTimer();
+      }
+    };
+    renderBtn();
+    cooldownTimer = setInterval(() => {
+      cooldownLeft -= 1;
+      renderBtn();
+    }, 1000);
+  };
+
+  const setStatus = (msg, tone = "neutral") => {
+    if (!statusMsg) return;
+    statusMsg.textContent = msg;
+    statusMsg.dataset.tone = tone;
+  };
+
+  sendBtn?.addEventListener("click", async () => {
+    if (otpState.verified) return;
+    const channel = channelSelect?.value || "whatsapp";
+    sendBtn.disabled = true;
+    sendBtn.textContent = "Enviando...";
+    setStatus("Enviando código de 6 dígitos para seu contato cadastrado no RH...", "neutral");
+    try {
+      const res = await requestWorker(
+        "/documents/otp/request",
+        { docId, docTitle, channel },
+        { timeout: 15000 },
+      );
+      otpState.otpId = res.otpId;
+      otpState.channel = res.channel;
+      otpState.destinationMasked = res.destinationMasked;
+      verifyRow?.classList.remove("hidden");
+      if (codeInput) {
+        codeInput.value = "";
+        codeInput.focus();
+      }
+      setStatus(
+        `Código enviado via ${res.channel === "email" ? "E-mail" : "WhatsApp"} (${res.destinationMasked}). Válido por 10 minutos.`,
+        "info",
+      );
+      startCooldown(res.cooldownSeconds || 45);
+    } catch (err) {
+      setStatus(err?.message || "Não foi possível enviar o código.", "error");
+      sendBtn.disabled = false;
+      sendBtn.textContent = "Enviar código";
+    }
+  });
+
+  codeInput?.addEventListener("input", () => {
+    codeInput.value = String(codeInput.value || "").replace(/\D/g, "").slice(0, 6);
+  });
+
+  verifyBtn?.addEventListener("click", async () => {
+    if (otpState.verified) return;
+    const code = String(codeInput?.value || "").replace(/\D/g, "");
+    if (code.length !== 6) {
+      setStatus("Digite os 6 dígitos recebidos.", "error");
+      codeInput?.focus();
+      return;
+    }
+    if (!otpState.otpId) {
+      setStatus("Solicite o envio de um código primeiro.", "error");
+      return;
+    }
+    verifyBtn.disabled = true;
+    verifyBtn.textContent = "Validando...";
+    try {
+      const res = await requestWorker(
+        "/documents/otp/verify",
+        { otpId: otpState.otpId, docId, code },
+        { timeout: 15000 },
+      );
+      otpState.verified = true;
+      otpState.otpProofToken = res.otpProofToken;
+      otpState.authMethod = res.authMethod;
+      otpState.channel = res.channel;
+      otpState.destinationMasked = res.destinationMasked;
+      otpState.verifiedAt = res.verifiedAt;
+      otpState.serverIp = res.serverIp || "";
+      otpState.events = Array.isArray(res.events) ? res.events : [];
+      stopTimer();
+      if (badge) {
+        badge.textContent = "Validado";
+        badge.classList.remove("pending");
+        badge.classList.add("verified");
+      }
+      if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.textContent = "Validado";
+      }
+      if (channelSelect) channelSelect.disabled = true;
+      if (codeInput) codeInput.disabled = true;
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = "Confirmado";
+      setStatus(
+        `Identidade confirmada via ${res.channelLabel} (${res.destinationMasked}) às ${formatDate(res.verifiedAt)}.`,
+        "success",
+      );
+      onVerified?.(otpState);
+    } catch (err) {
+      setStatus(err?.message || "Código incorreto. Verifique e tente novamente.", "error");
+      verifyBtn.disabled = false;
+      verifyBtn.textContent = "Validar código";
+    }
+  });
+
+  return {
+    state: otpState,
+    dispose: stopTimer,
+  };
+}
+
+/**
+ * Modal de Adesão Única ao Termo de Assinatura Eletrônica (MP nº 2.200-2/2001, art. 10, §2º).
+ * Assinado apenas 1 vez por colaborador antes do primeiro documento.
+ */
+export async function openElectronicAcceptanceTermModal({
+  channels = [],
+  signerName = "",
+  cpfMasked = "",
+  storeNameLabel = "Grupo House 190",
+  serverIp = "",
+  onAccepted,
+} = {}) {
+  document.querySelector("#electronicSignTermDialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.id = "electronicSignTermDialog";
+  dlg.className = "dialog doc-sign-dialog";
+
+  const termText = buildAcceptanceTermText({
+    employeeName: signerName || state.user?.Nome || state.user?.nome || "Colaborador(a)",
+    cpfMasked: cpfMasked || maskCpfPartial(""),
+    storeName: storeNameLabel || state.user?.NomeLoja || "Grupo House 190",
+  });
+
+  dlg.innerHTML = `
+    <div class="dialog-head">
+      <div>
+        <span class="doc-modal-eyebrow">ETAPA ÚNICA OBRIGATÓRIA · MP 2.200-2/2001</span>
+        <h3 class="doc-modal-title">Termo de Aceite para Assinatura Eletrônica</h3>
+      </div>
+      <button type="button" class="icon-btn" id="termCloseBtn" aria-label="Fechar">&times;</button>
+    </div>
+
+    <div class="dialog-body">
+      <div class="doc-term-intro">
+        Antes de assinar documentos eletronicamente pela primeira vez, leia e confirme este termo único de concordância. Você só precisará assiná-lo uma única vez.
+      </div>
+
+      <div id="termViewerBox" class="doc-viewer-container doc-text-viewer doc-term-scroll-box">
+        <div style="white-space: pre-wrap; font-family: inherit; font-size: 13px; line-height: 1.55;">${esc(termText)}</div>
+      </div>
+
+      ${buildOtpSectionHtml(channels, "termOtp")}
+
+      <div class="doc-signature-box" style="margin-top:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <strong style="font-size:13px; color:#1e293b;">Desenhe sua Rubrica para formalizar o Termo:</strong>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button id="termRotateCanvasBtn" class="btn btn-secondary btn-sm" type="button" style="border-radius:10px; font-weight:600; font-size:12px; padding:6px 12px; min-height:36px;">
+              Virar para Assinar
+            </button>
+            <button id="termClearCanvasBtn" class="btn btn-ghost btn-sm" type="button">Limpar</button>
+          </div>
+        </div>
+        <div class="doc-canvas-wrap">
+          <canvas id="termSignCanvas"></canvas>
+          <div class="doc-canvas-baseline">
+            <span>Rubrica do Titular</span>
+            <span>Termo v${esc(ELECTRONIC_SIGNATURE_TERM_VERSION)}</span>
+          </div>
+        </div>
+        <label class="doc-legal-declaration">
+          <input type="checkbox" id="termAcceptCheck" />
+          <span>Li integralmente e concordo em utilizar a assinatura eletrônica para meus documentos trabalhistas nos termos da MP nº 2.200-2/2001 (art. 10, §2º).</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="dialog-actions">
+      <button type="button" id="termCancelBtn" class="btn btn-secondary">Cancelar</button>
+      <button type="button" id="termConfirmBtn" class="btn btn-primary" disabled>Aceitar e Assinar Termo</button>
+    </div>
+  `;
+
+  document.body.appendChild(dlg);
+  dlg.showModal?.() || dlg.setAttribute("open", "true");
+
+  let drawn = false;
+  let submitting = false;
+  const confirmBtn = $("#termConfirmBtn", dlg);
+  const acceptCheck = $("#termAcceptCheck", dlg);
+  const canvas = $("#termSignCanvas", dlg);
+
+  const checkReady = () => {
+    const ok = drawn && acceptCheck?.checked && otpWidget.state.verified;
+    if (confirmBtn) confirmBtn.disabled = !ok;
+  };
+
+  const otpWidget = bindOtpWidget({
+    root: dlg,
+    prefix: "termOtp",
+    docId: ELECTRONIC_SIGNATURE_TERM_DOC_ID,
+    docTitle: "Termo de Adesão à Assinatura Eletrônica",
+    onVerified: checkReady,
+  });
+
+  let cleanupWindowMouseup = () => {};
+  const closeTerm = () => {
+    otpWidget.dispose();
+    cleanupWindowMouseup();
+    dlg.close?.() || dlg.removeAttribute("open");
+    dlg.remove();
+  };
+
+  $("#termCloseBtn", dlg)?.addEventListener("click", closeTerm);
+  $("#termCancelBtn", dlg)?.addEventListener("click", closeTerm);
+  acceptCheck?.addEventListener("change", checkReady);
+
+  if (canvas) {
+    const ctx = canvas.getContext("2d");
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(300, Math.round((rect.width || 480) * dpr));
+    canvas.height = Math.round(130 * dpr);
+    ctx.scale(dpr, dpr);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = "#0f172a";
+
+    let drawing = false;
+    const pos = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const src = ev.touches ? ev.touches[0] : ev;
+      return { x: src.clientX - r.left, y: src.clientY - r.top };
+    };
+    const start = (ev) => {
+      drawing = true;
+      const p = pos(ev);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    };
+    const move = (ev) => {
+      if (!drawing) return;
+      if (ev.cancelable) ev.preventDefault();
+      const p = pos(ev);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      drawn = true;
+      checkReady();
+    };
+    const end = () => { drawing = false; };
+
+    canvas.addEventListener("mousedown", start);
+    canvas.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", end);
+    cleanupWindowMouseup = () => window.removeEventListener("mouseup", end);
+    canvas.addEventListener("touchstart", start, { passive: false });
+    canvas.addEventListener("touchmove", move, { passive: false });
+    canvas.addEventListener("touchend", end);
+
+    $("#termClearCanvasBtn", dlg)?.addEventListener("click", () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawn = false;
+      checkReady();
+    });
+
+    $("#termRotateCanvasBtn", dlg)?.addEventListener("click", () => {
+      openLandscapeSignatureModal({
+        targetCanvas: canvas,
+        onConfirm: () => {
+          drawn = true;
+          checkReady();
+        },
+      });
+    });
+  }
+
+  confirmBtn?.addEventListener("click", async () => {
+    if (submitting) return;
+    if (!drawn || !acceptCheck?.checked || !otpWidget.state.verified) return;
+    submitting = true;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = "Registrando aceite...";
+    try {
+      const cropped = cropSignatureCanvas(canvas, 12);
+      const rubricDataUrl = cropped.toDataURL("image/png");
+      const res = await callApi("documentsAcceptElectronicTerm", {
+        RubricaBase64: rubricDataUrl,
+        OtpProofToken: otpWidget.state.otpProofToken,
+        MetodoAutenticacao: otpWidget.state.authMethod,
+        OtpCanal: otpWidget.state.channel,
+        OtpDestinoMascarado: otpWidget.state.destinationMasked,
+        OtpVerificadoEm: otpWidget.state.verifiedAt,
+        ServerIP: otpWidget.state.serverIp || serverIp,
+        AuditEvents: otpWidget.state.events,
+        DispositivoInfo: `${navigator.platform || "Device"} (${navigator.language || "pt-BR"})`,
+        NavegadorInfo: navigator.userAgent,
+      });
+      closeTerm();
+      onAccepted?.(res?.data || res);
+    } catch (err) {
+      alert(`Não foi possível registrar o Termo de Aceite: ${err?.message || err}`);
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = "Aceitar e Assinar Termo";
+      submitting = false;
+    }
+  });
+}
+
 export async function openSignDialog(docId) {
   const version = ++signingDialogVersion;
   const owner = documentListOwner();
@@ -1655,6 +2105,45 @@ export async function openSignDialog(docId) {
   await ensureDocumentFullPayload(doc);
   if (version !== signingDialogVersion || owner !== documentListOwner()) return;
 
+  // Registra abertura/visualização autoritativa no servidor + verifica Termo de Aceite único e canais OTP
+  let serverOpenMeta = {
+    serverIp: "",
+    channels: [],
+    acceptanceTerm: { accepted: true, termId: "" },
+    events: [],
+    cpfMasked: maskCpfPartial(doc.CPFFuncionario || ""),
+    workerUnavailable: false,
+  };
+  try {
+    const openResp = await requestWorker(
+      "/documents/open",
+      { docId: doc.DocumentoID, title: doc.Titulo || "" },
+      { timeout: 12000 },
+    );
+    if (openResp?.ok) {
+      serverOpenMeta = { ...openResp, workerUnavailable: false };
+    }
+  } catch (openErr) {
+    serverOpenMeta.workerUnavailable = true;
+    console.warn("[documents] Registro de abertura no Worker indisponível:", openErr?.message || openErr);
+  }
+  if (version !== signingDialogVersion || owner !== documentListOwner()) return;
+
+  // Exige assinatura única do Termo de Aceite de Assinatura Eletrônica (MP 2.200-2/2001) antes do primeiro documento
+  if (serverOpenMeta?.acceptanceTerm && serverOpenMeta.acceptanceTerm.accepted === false) {
+    await openElectronicAcceptanceTermModal({
+      channels: serverOpenMeta.channels || [],
+      signerName: doc.NomeFuncionario || state.user?.Nome || "",
+      cpfMasked: serverOpenMeta.cpfMasked || maskCpfPartial(doc.CPFFuncionario || ""),
+      storeNameLabel: doc.NomeLoja || state.user?.NomeLoja || "Grupo House 190",
+      serverIp: serverOpenMeta.serverIp || "",
+      onAccepted: () => {
+        void openSignDialog(docId);
+      },
+    });
+    return;
+  }
+
   state.currentSigningDoc = doc;
   state.hasScrolledToBottom = false;
   state.signatureHasDrawn = false;
@@ -1662,7 +2151,10 @@ export async function openSignDialog(docId) {
   const dialog = $("#documentSignDialog");
   if (!dialog) return;
 
-  const ip = "Consultando…";
+  const ip = serverOpenMeta.serverIp || "Consultando...";
+  const maskedCpf = doc.CPFFuncionario
+    ? maskCpfPartial(doc.CPFFuncionario)
+    : (serverOpenMeta.cpfMasked || maskCpfPartial(""));
 
   const rawOrig = String(doc.ArquivoOriginalBase64 || "").trim();
   const isImageOrig = Boolean(
@@ -1684,7 +2176,7 @@ export async function openSignDialog(docId) {
     viewerHtml = `
       <div class="doc-viewer-action-row">
         <div class="doc-sign-meta-compact">
-          <span>Colaborador: <strong>${esc(doc.NomeFuncionario)}</strong> (CPF: ${esc(doc.CPFFuncionario || "---")})</span>
+          <span>Colaborador: <strong>${esc(doc.NomeFuncionario)}</strong> (CPF: ${esc(maskedCpf)})</span>
           <span>Unidade: <strong>${esc(doc.NomeLoja || doc.LojaID)}</strong></span>
         </div>
         <button type="button" id="docOpenFullScreenPdfBtn" class="doc-btn-fullscreen">
@@ -1725,7 +2217,7 @@ export async function openSignDialog(docId) {
     viewerHtml = `
       <div class="doc-viewer-action-row">
         <div class="doc-sign-meta-compact">
-          <span>Colaborador: <strong>${esc(doc.NomeFuncionario)}</strong> (CPF: ${esc(doc.CPFFuncionario || "---")})</span>
+          <span>Colaborador: <strong>${esc(doc.NomeFuncionario)}</strong> (CPF: ${esc(maskedCpf)})</span>
           <span>Unidade: <strong>${esc(doc.NomeLoja || doc.LojaID)}</strong></span>
         </div>
       </div>
@@ -1777,14 +2269,16 @@ export async function openSignDialog(docId) {
           </div>
         </div>
 
+        ${buildOtpSectionHtml(serverOpenMeta.channels || [], "docOtp", { workerUnavailable: serverOpenMeta.workerUnavailable })}
+
         <label class="doc-legal-declaration">
           <input type="checkbox" id="docAffirmationCheck" />
-          <span>Declaro sob as penas da lei que li atentamente a integralidade deste documento, concordo com seus termos e manifesto minha vontade expressa e irrevogável de assinar eletronicamente.</span>
+          <span>Declaro sob as penas da lei que li atentamente a integralidade deste documento, concordo com seus termos e manifesto minha vontade expressa e irrevogável de assinar eletronicamente (MP nº 2.200-2/2001, art. 10, §2º).</span>
         </label>
 
         <div style="background:#f8fafc; border-radius:10px; padding:10px; font-size:11.5px; color:#64748b; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
           <span>IP: <strong id="docSignIp">${esc(ip)}</strong></span>
-          <span>Segurança: <strong>SHA-256 + Lei 14.063/2020</strong></span>
+          <span>Segurança: <strong>OTP + SHA-256 + Trilha + PAdES</strong></span>
         </div>
       </div>
     </div>
@@ -1802,18 +2296,20 @@ export async function openSignDialog(docId) {
 
   dialog.showModal?.() || dialog.setAttribute("open", "true");
 
-  setupSignModalEvents(dialog, doc, pdfBlobUrl);
-  getClientIp().then((ip) => {
-    if (version !== signingDialogVersion || owner !== documentListOwner() || !dialog.open) return;
-    const label = dialog.querySelector("#docSignIp");
-    if (label) label.textContent = ip;
-  });
+  setupSignModalEvents(dialog, doc, pdfBlobUrl, serverOpenMeta);
+  if (!serverOpenMeta.serverIp) {
+    getClientIp().then((resolvedIp) => {
+      if (version !== signingDialogVersion || owner !== documentListOwner() || !dialog.open) return;
+      const label = dialog.querySelector("#docSignIp");
+      if (label) label.textContent = resolvedIp;
+    });
+  }
 }
 
 /**
- * Configura os eventos de rolagem e canvas no modal
+ * Configura os eventos de rolagem, OTP e canvas no modal
  */
-function setupSignModalEvents(dialog, doc, pdfBlobUrl = "") {
+function setupSignModalEvents(dialog, doc, pdfBlobUrl = "", serverOpenMeta = {}) {
   dialog.__disposeDocumentSignature?.();
   let disposed = false;
   let submittingSignature = false;
@@ -1983,9 +2479,38 @@ function setupSignModalEvents(dialog, doc, pdfBlobUrl = "") {
   }
 
   const checkAffirmation = $("#docAffirmationCheck");
+  let otpWidget = null;
   const checkCanSubmit = () => {
-    const can = state.hasScrolledToBottom && state.signatureHasDrawn && checkAffirmation?.checked;
+    const otpOk = Boolean(otpWidget?.state?.verified);
+    const can =
+      state.hasScrolledToBottom &&
+      state.signatureHasDrawn &&
+      Boolean(checkAffirmation?.checked) &&
+      otpOk;
     if (confirmBtn) confirmBtn.disabled = !can;
+  };
+
+  otpWidget =
+    typeof bindOtpWidget === "function"
+      ? bindOtpWidget({
+          root: dialog,
+          prefix: "docOtp",
+          docId: doc.DocumentoID,
+          docTitle: doc.Titulo || "Documento",
+          onVerified: (verifiedState) => {
+            if (verifiedState?.serverIp) {
+              const label = dialog.querySelector("#docSignIp");
+              if (label) label.textContent = verifiedState.serverIp;
+            }
+            checkCanSubmit();
+          },
+        })
+      : { state: { verified: false, events: [] }, dispose() {} };
+
+  const prevRemove = removeGlobalHandlers;
+  removeGlobalHandlers = () => {
+    prevRemove();
+    otpWidget?.dispose?.();
   };
 
   checkAffirmation?.addEventListener("change", checkCanSubmit);
@@ -2049,35 +2574,54 @@ function cropSignatureCanvas(sourceCanvas, padding = 10) {
   // Submissão da Assinatura
   confirmBtn?.addEventListener("click", async () => {
     if (submittingSignature) return;
-    if (disposed || !state.hasScrolledToBottom || !state.signatureHasDrawn || !checkAffirmation?.checked) {
-      alert("Leia o documento, desenhe sua rubrica e marque a concordância.");
+    if (disposed || !state.hasScrolledToBottom || !state.signatureHasDrawn || !checkAffirmation?.checked || !otpWidget?.state?.verified) {
+      alert("Leia o documento, valide o código de confirmação (OTP), desenhe sua rubrica e marque a concordância.");
       return;
     }
 
     submittingSignature = true;
     confirmBtn.disabled = true;
-    confirmBtn.innerHTML = "Autenticando criptografia...";
+    confirmBtn.innerHTML = "Selando e autenticando...";
 
     try {
       // Recorta os espacos em branco da rubrica para nao sair minuscula no PDF
       const croppedCanvas = cropSignatureCanvas(canvas, 12);
       const rubricDataUrl = croppedCanvas.toDataURL("image/png");
-      const clientIp = await getClientIp();
+      const otpInfo = otpWidget.state;
+      const clientIp = otpInfo.serverIp || serverOpenMeta.serverIp || (await getClientIp());
       if (disposed || signingOwner !== documentListOwner()) {
         throw new Error("A sessão ou o documento mudou antes do envio da assinatura. Abra o documento novamente.");
       }
+
+      const mergedEvents =
+        Array.isArray(otpInfo.events) && otpInfo.events.length
+          ? otpInfo.events
+          : Array.isArray(serverOpenMeta.events)
+            ? serverOpenMeta.events
+            : [];
 
       const signPayload = {
         DocumentoID: doc.DocumentoID,
         RubricaBase64: rubricDataUrl,
         EnderecoIP: clientIp,
+        ServerIP: otpInfo.serverIp || serverOpenMeta.serverIp || "",
         DispositivoInfo: `${navigator.platform || "Device"} (${navigator.language || "pt-BR"})`,
         NavegadorInfo: navigator.userAgent,
+        OtpProofToken: otpInfo.otpProofToken,
+        MetodoAutenticacao: otpInfo.authMethod,
+        OtpCanal: otpInfo.channel,
+        OtpDestinoMascarado: otpInfo.destinationMasked,
+        OtpVerificadoEm: otpInfo.verifiedAt,
+        TermoAceiteAssinaturaID: serverOpenMeta?.acceptanceTerm?.termId || "",
+        AuditEvents: mergedEvents,
       };
 
       const result = await callApi("documentsSign", signPayload);
+      const padesMsg = result?.data?.padesSigned
+        ? "Selo digital PAdES (e-CNPJ A1) e trilha de auditoria aplicados com sucesso."
+        : "Carimbo completo, hash SHA-256 integral, QR Code e trilha de auditoria anexados com sucesso.";
       close();
-      alert("Documento assinado com sucesso!\nO certificado pericial e o hash criptográfico foram gerados.");
+      alert(`Documento assinado com sucesso!\n${padesMsg}`);
       await loadDocuments({ force: true });
     } catch (err) {
       console.error("[documents] Falha ao assinar:", err);
@@ -3698,19 +4242,19 @@ export function openTemplateDialog() {
 /**
  * Abre o Modal de Verificação de Autenticidade Pericial
  */
-export function openVerifyDialog() {
+export function openVerifyDialog(initialCode = "") {
   let dialog = $("#documentVerifyDialog");
   if (!dialog) {
     dialog = document.createElement("dialog");
     dialog.id = "documentVerifyDialog";
-    dialog.className = "dialog doc-sign-dialog";
+    dialog.className = "dialog doc-sign-dialog doc-verify-dialog";
     document.body.appendChild(dialog);
   }
 
   dialog.innerHTML = `
     <div class="dialog-head">
       <div>
-        <span class="eyebrow" style="color:#059669; font-weight:700; font-size:11px;">CONFORMIDADE &amp; AUDITORIA</span>
+        <span class="eyebrow" style="color:#059669; font-weight:700; font-size:11px;">VERIFICAÇÃO PÚBLICA &amp; AUDITORIA</span>
         <h3 style="margin:0; font-size:1.15rem; font-weight:700;">Verificar Autenticidade de Documento</h3>
       </div>
       <button type="button" class="icon-btn" id="docVerifyCloseBtn" aria-label="Fechar">&times;</button>
@@ -3718,15 +4262,15 @@ export function openVerifyDialog() {
 
     <div class="dialog-body" style="padding:16px;">
       <p style="margin:0 0 12px; font-size:13px; color:#64748b;">
-        Insira o Código de Validação impresso no rodapé do documento (ex: VAL-2026-XXXX) ou a chave Hash SHA-256 para comprovar a validade jurídica pericial.
+        Insira o Código de Validação (ex: VAL-2026-XXXX-XXXX) ou o Hash SHA-256 completo para consultar o registro imutável de autenticidade, trilha de auditoria e selo digital PAdES.
       </p>
 
       <form id="docVerifyForm">
         <label>
           Código Verificador ou Hash SHA-256
-          <input type="text" id="docVerifyInput" placeholder="Ex: VAL-2026-ABCD ou c5b1..." required style="width:100%; margin-top:4px;" />
+          <input type="text" id="docVerifyInput" value="${esc(initialCode)}" placeholder="Ex: VAL-2026-ABCD-1234 ou hash SHA-256 de 64 caracteres" required style="width:100%; margin-top:4px;" />
         </label>
-        <div style="margin-top:12px; text-align:right;">
+        <div style="margin-top:12px; display:flex; justify-content:flex-end; gap:8px;">
           <button type="submit" class="btn btn-primary" id="docVerifySubmitBtn" style="min-height:44px;">
             Consultar Autenticidade
           </button>
@@ -3739,57 +4283,175 @@ export function openVerifyDialog() {
 
   dialog.showModal?.() || dialog.setAttribute("open", "true");
 
-  $("#docVerifyCloseBtn").onclick = () => {
+  $("#docVerifyCloseBtn", dialog).onclick = () => {
     dialog.close?.() || dialog.removeAttribute("open");
   };
 
-  $("#docVerifyForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const term = $("#docVerifyInput")?.value;
-    const resultBox = $("#docVerifyResult");
-    if (!resultBox) return;
+  const runVerification = async (rawTerm) => {
+    const term = String(rawTerm || "").trim();
+    const resultBox = $("#docVerifyResult", dialog);
+    if (!term || !resultBox) return;
 
     resultBox.style.display = "block";
-    resultBox.innerHTML = `<div style="text-align:center; padding:12px; color:#64748b;">Consultando banco de dados de integridade...</div>`;
+    resultBox.innerHTML = `<div style="text-align:center; padding:12px; color:#64748b;">Consultando cofre criptográfico de integridade...</div>`;
 
     try {
-      const res = await window.call("documentsVerify", term);
-      const data = res?.data || res;
+      let data = null;
+      try {
+        const pub = await requestWorker(
+          "/documents/verify",
+          { code: term, hash: term },
+          { public: true, timeout: 12000 },
+        );
+        if (pub && typeof pub.valido === "boolean") {
+          const a = pub.assinatura || {};
+          data = pub.valido
+            ? {
+                valido: true,
+                matchedBy: pub.matchedBy,
+                assinatura: {
+                  CodigoValidacao: a.codigoValidacao,
+                  Titulo: a.titulo,
+                  Tipo: a.tipo,
+                  Unidade: a.unidade,
+                  NomeSignatario: a.nomeSignatario,
+                  CPFSignatario: a.cpfParcial,
+                  MetodoAutenticacao: a.metodoAutenticacao,
+                  TermoAceiteVinculado: a.termoAceiteVinculado,
+                  DataHoraAssinatura: a.assinadoEm,
+                  HashOriginalSHA256: a.hashOriginalSha256,
+                  HashPreSeloSHA256: a.hashPreSeloSha256,
+                  HashDocumentoFinalSHA256: a.hashFinalSha256,
+                  PAdESAssinado: Boolean(a.padesAssinado),
+                  PAdESEmpresa: a.padesEmpresa,
+                  PAdESCnpj: a.padesCnpj,
+                  PAdESEmissor: a.padesEmissor,
+                  RetencaoMinimaAte: a.retencaoMinimaAte,
+                  EnderecoIP: a.enderecoIp,
+                  Dispositivo: a.dispositivo,
+                  TrilhaAuditoria: Array.isArray(a.trilhaAuditoria) ? a.trilhaAuditoria : [],
+                },
+              }
+            : { valido: false };
+        }
+      } catch (_) {}
 
-      if (!data.valido) {
+      if (!data && typeof window.call === "function") {
+        const res = await window.call("documentsVerify", term);
+        data = res?.data || res;
+      }
+
+      if (!data || !data.valido) {
         resultBox.innerHTML = `
-          <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:12px; padding:14px; color:#991b1b; font-size:13px;">
-            <strong>Documento Não Encontrado ou Não Autenticado</strong><br/>
-            Nenhuma evidência pericial localizada para os dados informados.
+          <div class="doc-verify-card invalid">
+            <strong>Documento Não Encontrado ou Não Autenticado</strong>
+            <p style="margin:6px 0 0;">Nenhuma evidência pericial localizada para o código ou Hash SHA-256 informado.</p>
           </div>
         `;
         return;
       }
 
       const sig = data.assinatura || {};
+      const verifyUrl = buildPublicVerificationUrl(sig.CodigoValidacao || term);
+      const qrSvg = buildQrSvg(verifyUrl, 112);
+      const trailHtml = (Array.isArray(sig.TrilhaAuditoria) ? sig.TrilhaAuditoria : [])
+        .map((ev) => {
+          const label = AUDIT_EVENT_LABELS[ev.eventType] || ev.eventType || "Evento";
+          return `<li><strong>${esc(label)}</strong><span>${esc(formatDate(ev.occurredAt))} · IP: ${esc(ev.ip || "---")}</span></li>`;
+        })
+        .join("");
+
+      const padesBlock = sig.PAdESAssinado
+        ? `<div class="doc-verify-pades sealed">Selo Digital PAdES (e-CNPJ A1): <strong>Válido</strong> · ${esc(sig.PAdESEmpresa || "Grupo House 190")}${sig.PAdESCnpj ? ` (CNPJ ${esc(sig.PAdESCnpj)})` : ""}${sig.PAdESEmissor ? ` · Emissor: ${esc(sig.PAdESEmissor)}` : ""}</div>`
+        : `<div class="doc-verify-pades pending">Assinatura Eletrônica Avançada (MP 2.200-2/2001 art. 10, §2º) · Integridade SHA-256 e Trilha de Auditoria registradas no cofre imutável</div>`;
+
       resultBox.innerHTML = `
-        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:12px; padding:16px; color:#166534; font-size:13px;">
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-            <strong style="font-size:14px;">Documento Oficial Válido e Autêntico</strong>
+        <div class="doc-verify-card valid">
+          <div class="doc-verify-header">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                <strong style="font-size:14.5px; color:#166534;">Documento Oficial Válido e Autêntico</strong>
+              </div>
+              <span style="font-size:12px; color:#334155;">${esc(sig.Titulo || "Documento Assinado")}${sig.Unidade ? ` · ${esc(sig.Unidade)}` : ""}</span>
+            </div>
+            <div class="doc-verify-qr">${qrSvg}</div>
           </div>
-          <div style="display:grid; grid-template-columns:1fr; gap:6px; margin-top:8px; color:#1e293b;">
-            <div><strong>Signatário:</strong> ${esc(sig.NomeSignatario)} (CPF: ${esc(sig.CPFSignatario || "---")})</div>
-            <div><strong>Data e Hora UTC:</strong> ${formatDate(sig.DataHoraAssinatura)}</div>
-            <div><strong>Código Verificador:</strong> <span style="font-family:monospace; font-weight:700;">${esc(sig.CodigoValidacao)}</span></div>
-            <div><strong>Hash SHA-256 Final:</strong> <span style="font-family:monospace; font-size:11px; word-break:break-all;">${esc(sig.HashDocumentoFinalSHA256)}</span></div>
-            <div><strong>Endereço IP:</strong> ${esc(sig.EnderecoIP || "Dispositivo Seguro")}</div>
+
+          ${padesBlock}
+
+          <div class="doc-verify-grid">
+            <div><strong>Signatário:</strong> ${esc(sig.NomeSignatario)} (CPF: ${esc(maskCpfPartial(sig.CPFSignatario || ""))})</div>
+            <div><strong>Data e Hora:</strong> ${esc(formatDate(sig.DataHoraAssinatura))}</div>
+            <div><strong>Meio de Autenticação:</strong> ${esc(sig.MetodoAutenticacao || "Login autenticado")}</div>
+            <div><strong>Código Verificador:</strong> <span class="doc-mono">${esc(sig.CodigoValidacao)}</span></div>
+            ${sig.TermoAceiteVinculado ? `<div><strong>Termo de Aceite (MP 2.200-2):</strong> <span class="doc-mono">${esc(sig.TermoAceiteVinculado)}</span></div>` : ""}
+            ${sig.RetencaoMinimaAte ? `<div><strong>Guarda Legal Mínima (5 anos):</strong> até ${esc(formatDate(sig.RetencaoMinimaAte).slice(0, 10))}</div>` : ""}
+            <div><strong>Endereço IP:</strong> ${esc(sig.EnderecoIP || "Registrado no servidor")}</div>
+            ${sig.HashOriginalSHA256 ? `<div><strong>Hash SHA-256 Original (64 chars):</strong><div class="doc-mono-block">${esc(sig.HashOriginalSHA256)}</div></div>` : ""}
+            ${sig.HashDocumentoFinalSHA256 ? `<div><strong>Hash SHA-256 Final Assinado (64 chars):</strong><div class="doc-mono-block">${esc(sig.HashDocumentoFinalSHA256)}</div></div>` : ""}
+          </div>
+
+          ${trailHtml ? `<div class="doc-verify-trail"><strong>Trilha de Auditoria</strong><ol>${trailHtml}</ol></div>` : ""}
+
+          <div class="doc-verify-file-check">
+            <strong>Conferir integridade de um arquivo PDF (byte a byte)</strong>
+            <p>Selecione o PDF em seu dispositivo. O cálculo SHA-256 ocorre localmente no navegador sem enviar o arquivo.</p>
+            <input type="file" id="docVerifyFileInput" accept="application/pdf" />
+            <div id="docVerifyFileResult" class="doc-verify-file-result"></div>
           </div>
         </div>
       `;
+
+      const fileInput = $("#docVerifyFileInput", resultBox);
+      const fileResult = $("#docVerifyFileResult", resultBox);
+      fileInput?.addEventListener("change", async () => {
+        const file = fileInput.files?.[0];
+        if (!file || !fileResult) return;
+        fileResult.textContent = "Calculando Hash SHA-256 local do arquivo...";
+        fileResult.dataset.state = "loading";
+        try {
+          const buf = await file.arrayBuffer();
+          const localHash = (await sha256Hex(new Uint8Array(buf))).toLowerCase();
+          const finalH = String(sig.HashDocumentoFinalSHA256 || "").toLowerCase();
+          const preH = String(sig.HashPreSeloSHA256 || "").toLowerCase();
+          const origH = String(sig.HashOriginalSHA256 || "").toLowerCase();
+          if (localHash && (localHash === finalH || localHash === preH)) {
+            fileResult.dataset.state = "match";
+            fileResult.innerHTML = `<strong>ARQUIVO ÍNTEGRO (100% IDÊNTICO)</strong><br/>Hash local bate exatamente com o arquivo assinado registrado: <span class="doc-mono">${esc(localHash)}</span>`;
+          } else if (localHash && localHash === origH) {
+            fileResult.dataset.state = "match";
+            fileResult.innerHTML = `<strong>ARQUIVO ORIGINAL ÍNTEGRO</strong><br/>Este arquivo corresponde exatamente à via original pré-assinatura: <span class="doc-mono">${esc(localHash)}</span>`;
+          } else {
+            fileResult.dataset.state = "mismatch";
+            fileResult.innerHTML = `<strong>ARQUIVO DIVERGENTE — POSSÍVEL ALTERAÇÃO</strong><br/>O Hash SHA-256 deste arquivo (<span class="doc-mono">${esc(localHash)}</span>) não corresponde ao documento registrado.`;
+          }
+        } catch (err) {
+          fileResult.dataset.state = "mismatch";
+          fileResult.textContent = `Não foi possível ler o arquivo: ${err?.message || err}`;
+        }
+      });
     } catch (err) {
       resultBox.innerHTML = `
-        <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:12px; padding:14px; color:#991b1b; font-size:13px;">
-          Erro ao verificar: ${esc(err.message)}
+        <div class="doc-verify-card invalid">
+          Erro ao verificar: ${esc(err?.message || err)}
         </div>
       `;
     }
   };
+
+  $("#docVerifyForm", dialog).onsubmit = async (e) => {
+    e.preventDefault();
+    await runVerification($("#docVerifyInput", dialog)?.value);
+  };
+
+  if (String(initialCode || "").trim()) {
+    void runVerification(initialCode);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.openDocumentVerifyDialog = openVerifyDialog;
 }
 
 /**

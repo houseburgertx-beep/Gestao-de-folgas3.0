@@ -208,6 +208,10 @@ if (problems.length) {
       .then(async () => {
         await waitForDom();
         if (!(await runtime.isInitialized())) showInitialSetup();
+        const verifyParam = new URLSearchParams(window.location.search).get("verificar");
+        if (verifyParam && typeof window.openDocumentVerifyDialog === "function") {
+          window.openDocumentVerifyDialog(verifyParam);
+        }
       })
       .catch(async (error) => {
         signalApiFailure(error);
