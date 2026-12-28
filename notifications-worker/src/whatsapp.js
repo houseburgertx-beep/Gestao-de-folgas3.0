@@ -105,7 +105,25 @@ function stripJidDeviceSuffix(rawJid) {
  * @param {object} options
  * @returns {Promise<{ jid: string, digits: string, resolvedVia: string, checkResults?: any[] }>}
  */
+const HOUSE_HUB_IA_HOST = "house-hub-ia.brunohouse.workers.dev";
+
+/**
+ * Executa fetch para o gateway WhatsApp usando Cloudflare Service Binding
+ * quando o destino é o Worker `house-hub-ia` na mesma conta Cloudflare
+ * (evita bloqueio Error 1042 em chamadas Worker -> *.workers.dev da mesma conta).
+ */
+export function gatewayFetch(env, url, init = {}) {
+  try {
+    const parsed = new URL(url);
+    if (env?.HOUSE_HUB_IA && parsed.hostname === HOUSE_HUB_IA_HOST) {
+      return env.HOUSE_HUB_IA.fetch(url, init);
+    }
+  } catch (_) {}
+  return fetch(url, init);
+}
+
 export async function resolveWhatsAppRecipientJid({
+  env = null,
   apiEndpoint,
   sessionId,
   apiKey,
@@ -134,7 +152,7 @@ export async function resolveWhatsAppRecipientJid({
   for (const candidateSession of sessionsToTry) {
     try {
       const checkUrl = `${apiEndpoint}/chat/${encodeURIComponent(candidateSession)}/check`;
-      const res = await fetch(checkUrl, {
+      const res = await gatewayFetch(env, checkUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -229,6 +247,7 @@ export async function sendWhatsAppMessage(env, { phone, text, timeoutMs = 10000,
 
   const apiEndpoint = baseUrl.endsWith("/api") ? baseUrl : `${baseUrl}/api`;
   const resolved = await resolveWhatsAppRecipientJid({
+    env,
     apiEndpoint,
     sessionId,
     apiKey,
@@ -238,7 +257,7 @@ export async function sendWhatsAppMessage(env, { phone, text, timeoutMs = 10000,
   const endpoint = `${apiEndpoint}/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(targetJid)}/send`;
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await gatewayFetch(env, endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -351,6 +370,7 @@ export async function sendWhatsAppButtons(
 
   const apiEndpoint = baseUrl.endsWith("/api") ? baseUrl : `${baseUrl}/api`;
   const resolved = await resolveWhatsAppRecipientJid({
+    env,
     apiEndpoint,
     sessionId,
     apiKey,
@@ -360,7 +380,7 @@ export async function sendWhatsAppButtons(
   const endpoint = `${apiEndpoint}/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(targetJid)}/buttons`;
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await gatewayFetch(env, endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -378,7 +398,7 @@ export async function sendWhatsAppButtons(
     if (!res.ok) {
       // Fallback para envio padrão via /send com objeto de botões
       const fallbackEndpoint = `${apiEndpoint}/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(targetJid)}/send`;
-      const fallbackRes = await fetch(fallbackEndpoint, {
+      const fallbackRes = await gatewayFetch(env, fallbackEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -457,6 +477,7 @@ export async function sendWhatsAppPoll(
 
   const apiEndpoint = baseUrl.endsWith("/api") ? baseUrl : `${baseUrl}/api`;
   const resolved = await resolveWhatsAppRecipientJid({
+    env,
     apiEndpoint,
     sessionId,
     apiKey,
@@ -466,7 +487,7 @@ export async function sendWhatsAppPoll(
   const endpoint = `${apiEndpoint}/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(targetJid)}/poll`;
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await gatewayFetch(env, endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

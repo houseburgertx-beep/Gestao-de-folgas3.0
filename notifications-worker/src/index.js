@@ -11,7 +11,7 @@ import {
   remindersFor,
   scheduleForDay,
 } from "../../src/core/reminder-policy.js";
-import { normalizeWhatsAppPhone, resolveWhatsAppRecipientJid, sendWhatsAppMessage, sendWhatsAppButtons, sendWhatsAppPoll } from "./whatsapp.js";
+import { gatewayFetch, normalizeWhatsAppPhone, resolveWhatsAppRecipientJid, sendWhatsAppMessage, sendWhatsAppButtons, sendWhatsAppPoll } from "./whatsapp.js";
 import { processInboundHouseAI, generateMotivationalTimeClockMessage, findEmployeeByPhone } from "./house-ai.js";
 import { fetchTakeatDailyChannelSales, formatReaisBRL } from "./takeat-sales.js";
 import {
@@ -466,6 +466,7 @@ async function handle(request, env) {
           recipients.slice(0, 12).map(async (recipient) => {
             const target = normalizeWhatsAppPhone(recipient.digits);
             const resolved = await resolveWhatsAppRecipientJid({
+              env,
               apiEndpoint,
               sessionId,
               apiKey,
@@ -636,7 +637,7 @@ async function handle(request, env) {
 
       if (action === "status") {
         try {
-          const res = await fetch(`${baseUrl}/sessions/${encodeURIComponent(sessionId)}`, {
+          const res = await gatewayFetch(env, `${baseUrl}/sessions/${encodeURIComponent(sessionId)}`, {
             method: "GET",
             headers: { "X-API-Key": apiKey, "bypass-tunnel-reminder": "true" },
             signal: AbortSignal.timeout(8000),
@@ -687,7 +688,7 @@ async function handle(request, env) {
 
       if (action === "qr") {
         try {
-          const res = await fetch(`${baseUrl}/sessions/${encodeURIComponent(sessionId)}/qr`, {
+          const res = await gatewayFetch(env, `${baseUrl}/sessions/${encodeURIComponent(sessionId)}/qr`, {
             method: "GET",
             headers: { "X-API-Key": apiKey, "bypass-tunnel-reminder": "true" },
             signal: AbortSignal.timeout(8000),
@@ -717,7 +718,7 @@ async function handle(request, env) {
           const reqBody = sessionAction === "pair" && body.phoneNumber
             ? JSON.stringify({ phoneNumber: String(body.phoneNumber).trim() })
             : undefined;
-          const res = await fetch(`${baseUrl}/sessions/${encodeURIComponent(sessionId)}/${sessionAction}`, {
+          const res = await gatewayFetch(env, `${baseUrl}/sessions/${encodeURIComponent(sessionId)}/${sessionAction}`, {
             method: "POST",
             headers: {
               "X-API-Key": apiKey,
@@ -756,6 +757,7 @@ async function handle(request, env) {
           const target = normalizeWhatsAppPhone(candidate);
           if (!target) return json({ ok: false, retryable: false, error: "invalid_phone" }, 400);
           const resolved = await resolveWhatsAppRecipientJid({
+            env,
             apiEndpoint: baseUrl,
             sessionId,
             apiKey,
@@ -764,7 +766,7 @@ async function handle(request, env) {
           jid = resolved.jid || target.jid;
         }
         try {
-          const res = await fetch(`${baseUrl}/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(jid)}/send`, {
+          const res = await gatewayFetch(env, `${baseUrl}/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(jid)}/send`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -1277,7 +1279,8 @@ async function handle(request, env) {
       try {
         if (!isAdminOrManager(profile)) return json({ error: "forbidden" }, 403);
         const gw = await getGatewayConfig(env);
-        const res = await fetch(
+        const res = await gatewayFetch(
+          env,
           `${gw.url}/sessions/${encodeURIComponent(gw.instance)}`,
           {
             headers: {
@@ -1313,7 +1316,8 @@ async function handle(request, env) {
         // Se a sessão não está conectada e está ativa/aguardando QR, busca a imagem base64 diretamente de /qr
         if (!isConnected && (session.hasInstance || session.status === "SCAN_QR" || Boolean(session.qr))) {
           try {
-            const qrFetch = await fetch(
+            const qrFetch = await gatewayFetch(
+              env,
               `${gw.url}/sessions/${encodeURIComponent(gw.instance)}/qr`,
               {
                 headers: {
@@ -1374,7 +1378,7 @@ async function handle(request, env) {
         const sessionBase = `${gw.url}/sessions/${encodeURIComponent(gw.instance)}`;
 
         if (forceDisconnect) {
-          await fetch(`${sessionBase}/logout`, {
+          await gatewayFetch(env, `${sessionBase}/logout`, {
             method: "POST",
             headers: waHeaders,
             body: JSON.stringify({}),
@@ -1383,7 +1387,7 @@ async function handle(request, env) {
 
           await new Promise((r) => setTimeout(r, 1200));
 
-          await fetch(`${sessionBase}/start`, {
+          await gatewayFetch(env, `${sessionBase}/start`, {
             method: "POST",
             headers: waHeaders,
             body: JSON.stringify({}),
@@ -1412,7 +1416,7 @@ async function handle(request, env) {
           }
         } else {
           // Consulta estado atual antes de reiniciar: evita reiniciar se já conectado ou já exibindo QR válido
-          const curRes = await fetch(sessionBase, {
+          const curRes = await gatewayFetch(env, sessionBase, {
             headers: waGetHeaders,
             signal: AbortSignal.timeout(8000),
           }).catch(() => null);
@@ -1438,7 +1442,7 @@ async function handle(request, env) {
             }
           }
           if (needStart) {
-            const startRes = await fetch(`${sessionBase}/start`, {
+            const startRes = await gatewayFetch(env, `${sessionBase}/start`, {
               method: "POST",
               headers: waHeaders,
               body: JSON.stringify({}),
@@ -1446,7 +1450,7 @@ async function handle(request, env) {
             }).catch(() => null);
             if (!startRes || !startRes.ok) {
               // Fallback: restart caso a sessão esteja em estado travado
-              await fetch(`${sessionBase}/restart`, {
+              await gatewayFetch(env, `${sessionBase}/restart`, {
                 method: "POST",
                 headers: waHeaders,
                 body: JSON.stringify({}),
@@ -1465,7 +1469,7 @@ async function handle(request, env) {
         for (let attempt = 0; attempt < 10; attempt++) {
           await new Promise((r) => setTimeout(r, attempt === 0 ? 1200 : 1100));
 
-          const qrRes = await fetch(`${sessionBase}/qr`, {
+          const qrRes = await gatewayFetch(env, `${sessionBase}/qr`, {
             headers: waGetHeaders,
             signal: AbortSignal.timeout(8000),
           }).catch((e) => {
@@ -1486,7 +1490,8 @@ async function handle(request, env) {
             }
           } else {
             const errText = await qrRes.text().catch(() => String(qrRes.status));
-            lastErrText = errText;
+            if (qrRes.status >= 500) networkFailures++;
+            lastErrText = `HTTP ${qrRes.status}: ${errText.slice(0, 160)}`;
             if (errText.includes("Already connected") || errText.includes('"connected":true')) {
               isAlreadyConnected = true;
               break;
@@ -1495,7 +1500,7 @@ async function handle(request, env) {
 
           // A partir da 3ª tentativa, consulta também /sessions/{id} para pegar QR ou conexão pronta
           if (attempt >= 2) {
-            const sRes = await fetch(sessionBase, {
+            const sRes = await gatewayFetch(env, sessionBase, {
               headers: waGetHeaders,
               signal: AbortSignal.timeout(6000),
             }).catch(() => null);
@@ -1517,7 +1522,7 @@ async function handle(request, env) {
         if (isAlreadyConnected && !forceDisconnect) {
           let phone = "";
           try {
-            const statusRes = await fetch(sessionBase, {
+            const statusRes = await gatewayFetch(env, sessionBase, {
               headers: waGetHeaders,
               signal: AbortSignal.timeout(8000),
             });
@@ -1589,14 +1594,14 @@ async function handle(request, env) {
         const sessionBase = `${gw.url}/sessions/${encodeURIComponent(gw.instance)}`;
 
         if (body.force === true) {
-          await fetch(`${sessionBase}/logout`, {
+          await gatewayFetch(env, `${sessionBase}/logout`, {
             method: "POST",
             headers: waHeaders,
             body: JSON.stringify({}),
             signal: AbortSignal.timeout(10000),
           }).catch(() => null);
           await new Promise((r) => setTimeout(r, 1200));
-          await fetch(`${sessionBase}/start`, {
+          await gatewayFetch(env, `${sessionBase}/start`, {
             method: "POST",
             headers: waHeaders,
             body: JSON.stringify({}),
@@ -1605,7 +1610,7 @@ async function handle(request, env) {
           await new Promise((r) => setTimeout(r, 2000));
         } else {
           // Garante que a sessão está iniciada no Baileys antes de pedir o código de pareamento
-          const curRes = await fetch(sessionBase, {
+          const curRes = await gatewayFetch(env, sessionBase, {
             headers: waGetHeaders,
             signal: AbortSignal.timeout(8000),
           }).catch(() => null);
@@ -1627,7 +1632,7 @@ async function handle(request, env) {
             if (curSess.hasInstance) needStart = false;
           }
           if (needStart) {
-            await fetch(`${sessionBase}/start`, {
+            await gatewayFetch(env, `${sessionBase}/start`, {
               method: "POST",
               headers: waHeaders,
               body: JSON.stringify({}),
@@ -1640,7 +1645,7 @@ async function handle(request, env) {
         let lastPairErr = "";
         for (let attempt = 0; attempt < 3; attempt++) {
           if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
-          const pairRes = await fetch(`${sessionBase}/pair`, {
+          const pairRes = await gatewayFetch(env, `${sessionBase}/pair`, {
             method: "POST",
             headers: waHeaders,
             body: JSON.stringify({ phoneNumber: phone }),
@@ -1694,7 +1699,8 @@ async function handle(request, env) {
         if (!isAdminOrManager(profile)) return json({ error: "forbidden" }, 403);
         const gw = await getGatewayConfig(env);
         // Executa logout e stop na instância
-        await fetch(
+        await gatewayFetch(
+          env,
           `${gw.url}/sessions/${encodeURIComponent(gw.instance)}/logout`,
           {
             method: "POST",
@@ -1708,7 +1714,8 @@ async function handle(request, env) {
           },
         ).catch(() => null);
 
-        await fetch(
+        await gatewayFetch(
+          env,
           `${gw.url}/sessions/${encodeURIComponent(gw.instance)}/stop`,
           {
             method: "POST",

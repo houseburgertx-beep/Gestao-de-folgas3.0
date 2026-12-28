@@ -17,7 +17,10 @@
     "WA_API_URL": "https://house-hub-ia.brunohouse.workers.dev/api",
     "WA_SESSION_ID": "house190"
   },
-  "services": [{"binding":"DELIVERY","service":"house-folgas-delivery"}],
+  "services": [
+    {"binding": "DELIVERY", "service": "house-folgas-delivery"},
+    {"binding": "HOUSE_HUB_IA", "service": "house-hub-ia"}
+  ],
   "d1_databases": [
     {
       "binding": "DB",

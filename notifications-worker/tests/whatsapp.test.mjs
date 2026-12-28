@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  gatewayFetch,
   normalizeWhatsAppPhone,
   buildBrazilWhatsAppCandidates,
   resetResolvedJidCacheForTests,
@@ -227,5 +228,36 @@ test("sendWhatsAppMessage resolve JID real sem 9o digito na Bahia (DDD 73) via /
   } finally {
     globalThis.fetch = originalFetch;
     resetResolvedJidCacheForTests();
+  }
+});
+
+test("gatewayFetch usa Service Binding HOUSE_HUB_IA para house-hub-ia.brunohouse.workers.dev", async () => {
+  const serviceCalls = [];
+  const globalCalls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    globalCalls.push(String(url));
+    return new Response("external", { status: 200 });
+  };
+  const env = {
+    HOUSE_HUB_IA: {
+      fetch: async (url, init) => {
+        serviceCalls.push({ url: String(url), method: init?.method || "GET" });
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      },
+    },
+  };
+  try {
+    const r1 = await gatewayFetch(env, "https://house-hub-ia.brunohouse.workers.dev/api/sessions/house190/qr", { method: "GET" });
+    assert.equal(r1.status, 200);
+    assert.equal(serviceCalls.length, 1);
+    assert.equal(serviceCalls[0].url, "https://house-hub-ia.brunohouse.workers.dev/api/sessions/house190/qr");
+    assert.equal(globalCalls.length, 0);
+
+    const r2 = await gatewayFetch(env, "https://outro-gateway.exemplo.com/api/sessions/house190/qr", { method: "GET" });
+    assert.equal(r2.status, 200);
+    assert.equal(globalCalls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
