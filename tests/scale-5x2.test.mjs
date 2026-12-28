@@ -131,8 +131,8 @@ test("Escala 5x2: UI e Scripts preservam 2ª folga fixa, versão 6.18.0 e atalho
   assert.match(indexHtml, /id="timeOffProvisionalBtn"/);
   assert.match(indexHtml, /id="calendarProvisionalBtn"/);
   assert.match(indexHtml, /Folgas fixas \(5x2\)/);
-  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.19\.0"/);
-  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.19\.0"/);
+  assert.match(pwaJs, /SERVICE_WORKER_VERSION = "6\.19\.1"/);
+  assert.match(swJs, /CACHE_NAME = "house-folgas-v6\.19\.1"/);
 });
 
 test("Documentos: Espelho de Ponto e Recibo de Vale nunca são classificados como Holerite", () => {

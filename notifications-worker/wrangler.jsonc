@@ -14,7 +14,7 @@
     "FIREBASE_ROOT": "gestao-folgas/v2",
     "VAPID_SUBJECT": "https://houseburgertx-beep.github.io/Gestao-de-folgas3.0/",
     "WA_ENABLED": "true",
-    "WA_API_URL": "https://house190-bot.loca.lt/api",
+    "WA_API_URL": "https://house-hub-ia.brunohouse.workers.dev/api",
     "WA_SESSION_ID": "house190"
   },
   "services": [{"binding":"DELIVERY","service":"house-folgas-delivery"}],

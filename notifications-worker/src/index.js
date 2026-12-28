@@ -1284,7 +1284,7 @@ async function handle(request, env) {
               "X-API-Key": gw.apiKey,
               "bypass-tunnel-reminder": "true",
             },
-            signal: AbortSignal.timeout(4000),
+            signal: AbortSignal.timeout(10000),
           },
         );
         if (!res.ok) {
@@ -1310,8 +1310,8 @@ async function handle(request, env) {
         let qrCode = session.qr || "";
         let status = isConnected ? "connected" : (session.status === "SCAN_QR" ? "qrcode" : (session.status || "disconnected").toLowerCase());
 
-        // Se a sessão aguarda QR, busca a imagem base64 diretamente de /qr
-        if (!isConnected) {
+        // Se a sessão não está conectada e está ativa/aguardando QR, busca a imagem base64 diretamente de /qr
+        if (!isConnected && (session.hasInstance || session.status === "SCAN_QR" || Boolean(session.qr))) {
           try {
             const qrFetch = await fetch(
               `${gw.url}/sessions/${encodeURIComponent(gw.instance)}/qr`,
@@ -1320,16 +1320,18 @@ async function handle(request, env) {
                   "X-API-Key": gw.apiKey,
                   "bypass-tunnel-reminder": "true",
                 },
-                signal: AbortSignal.timeout(4000),
+                signal: AbortSignal.timeout(8000),
               },
             );
             if (qrFetch.ok) {
-              const qrJson = await qrFetch.json();
-              if (qrJson.base64) {
-                qrCode = qrJson.base64;
+              const qrJson = await qrFetch.json().catch(() => null);
+              const qBase64 = qrJson?.base64 || qrJson?.data?.base64 || "";
+              const qRaw = qrJson?.qr || qrJson?.data?.qr || "";
+              if (qBase64) {
+                qrCode = qBase64;
                 status = "qrcode";
-              } else if (qrJson.qr) {
-                qrCode = qrJson.qr;
+              } else if (qRaw) {
+                qrCode = qRaw;
                 status = "qrcode";
               }
             }
@@ -1342,6 +1344,8 @@ async function handle(request, env) {
           configured: true,
           connected: isConnected,
           status,
+          rawStatus: session.status || "",
+          hasInstance: Boolean(session.hasInstance),
           phone,
           pairingCode: session.pairingCode || "",
           qrcode: qrCode,
@@ -1358,31 +1362,32 @@ async function handle(request, env) {
         if (!isAdminOrManager(profile)) return json({ error: "forbidden" }, 403);
         const gw = await getGatewayConfig(env);
         const forceDisconnect = body.force === true;
+        const waHeaders = {
+          "X-API-Key": gw.apiKey,
+          "Content-Type": "application/json",
+          "bypass-tunnel-reminder": "true",
+        };
+        const waGetHeaders = {
+          "X-API-Key": gw.apiKey,
+          "bypass-tunnel-reminder": "true",
+        };
+        const sessionBase = `${gw.url}/sessions/${encodeURIComponent(gw.instance)}`;
 
         if (forceDisconnect) {
-          // Desconecta a sessão existente no WA-AKG para permitir gerar um novo QR Code
-          await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}/logout`, {
+          await fetch(`${sessionBase}/logout`, {
             method: "POST",
-            headers: {
-              "X-API-Key": gw.apiKey,
-              "Content-Type": "application/json",
-              "bypass-tunnel-reminder": "true",
-            },
+            headers: waHeaders,
             body: JSON.stringify({}),
-            signal: AbortSignal.timeout(4000),
+            signal: AbortSignal.timeout(10000),
           }).catch(() => null);
 
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, 1200));
 
-          await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}/start`, {
+          await fetch(`${sessionBase}/start`, {
             method: "POST",
-            headers: {
-              "X-API-Key": gw.apiKey,
-              "Content-Type": "application/json",
-              "bypass-tunnel-reminder": "true",
-            },
+            headers: waHeaders,
             body: JSON.stringify({}),
-            signal: AbortSignal.timeout(4000),
+            signal: AbortSignal.timeout(12000),
           }).catch(() => null);
 
           // Limpa registro de conexão anterior no Firebase RTDB
@@ -1402,43 +1407,69 @@ async function handle(request, env) {
                 AtualizadoEm: new Date().toISOString(),
                 AtualizadoPor: profile?.Nome || "Admin",
               }),
-              signal: AbortSignal.timeout(4000),
+              signal: AbortSignal.timeout(6000),
             }).catch(() => null);
           }
         } else {
-          // Inicia ou retoma a sessão se não estiver rodando
-          await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}/start`, {
-            method: "POST",
-            headers: {
-              "X-API-Key": gw.apiKey,
-              "Content-Type": "application/json",
-              "bypass-tunnel-reminder": "true",
-            },
-            body: JSON.stringify({}),
-            signal: AbortSignal.timeout(4000),
+          // Consulta estado atual antes de reiniciar: evita reiniciar se já conectado ou já exibindo QR válido
+          const curRes = await fetch(sessionBase, {
+            headers: waGetHeaders,
+            signal: AbortSignal.timeout(8000),
           }).catch(() => null);
+          let needStart = true;
+          if (curRes?.ok) {
+            const curData = await curRes.json().catch(() => null);
+            const curSess = curData?.data || curData || {};
+            if (curSess.status === "CONNECTED" || Boolean(curSess.me)) {
+              const ph = curSess.me?.id ? curSess.me.id.split("@")[0].split(":")[0] : (curSess.phoneNumber || "");
+              return json({
+                success: true,
+                connected: true,
+                alreadyConnected: true,
+                status: "connected",
+                phone: ph,
+                message: "WhatsApp já está conectado com sucesso!",
+                qrcode: "",
+                configured: true,
+              });
+            }
+            if (curSess.status === "SCAN_QR" && curSess.hasInstance && curSess.qr) {
+              needStart = false;
+            }
+          }
+          if (needStart) {
+            const startRes = await fetch(`${sessionBase}/start`, {
+              method: "POST",
+              headers: waHeaders,
+              body: JSON.stringify({}),
+              signal: AbortSignal.timeout(12000),
+            }).catch(() => null);
+            if (!startRes || !startRes.ok) {
+              // Fallback: restart caso a sessão esteja em estado travado
+              await fetch(`${sessionBase}/restart`, {
+                method: "POST",
+                headers: waHeaders,
+                body: JSON.stringify({}),
+                signal: AbortSignal.timeout(12000),
+              }).catch(() => null);
+            }
+          }
         }
 
-        // Polling de até 3 tentativas para aguardar o Baileys gerar o QR Code
+        // Polling de até 10 tentativas (até ~12s) para dar tempo ao Baileys negociar o handshake e gerar o QR Code
         let qrData = null;
         let isAlreadyConnected = false;
         let lastErrText = "";
+        let networkFailures = 0;
 
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (attempt > 0) {
-            await new Promise((r) => setTimeout(r, 800));
-          }
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 1200 : 1100));
 
-          const qrRes = await fetch(
-            `${gw.url}/sessions/${encodeURIComponent(gw.instance)}/qr`,
-            {
-              headers: {
-                "X-API-Key": gw.apiKey,
-                "bypass-tunnel-reminder": "true",
-              },
-              signal: AbortSignal.timeout(4000),
-            },
-          ).catch((e) => {
+          const qrRes = await fetch(`${sessionBase}/qr`, {
+            headers: waGetHeaders,
+            signal: AbortSignal.timeout(8000),
+          }).catch((e) => {
+            networkFailures++;
             lastErrText = String(e.message || e);
             return null;
           });
@@ -1447,8 +1478,10 @@ async function handle(request, env) {
 
           if (qrRes.ok) {
             const data = await qrRes.json().catch(() => null);
-            if (data && (data.base64 || data.qr || data.qrcode)) {
-              qrData = data;
+            const b64 = data?.base64 || data?.data?.base64 || "";
+            const rawQr = data?.qr || data?.data?.qr || data?.qrcode || "";
+            if (b64 || rawQr) {
+              qrData = { base64: b64 || null, qr: rawQr || null };
               break;
             }
           } else {
@@ -1459,15 +1492,34 @@ async function handle(request, env) {
               break;
             }
           }
+
+          // A partir da 3ª tentativa, consulta também /sessions/{id} para pegar QR ou conexão pronta
+          if (attempt >= 2) {
+            const sRes = await fetch(sessionBase, {
+              headers: waGetHeaders,
+              signal: AbortSignal.timeout(6000),
+            }).catch(() => null);
+            if (sRes?.ok) {
+              const sData = await sRes.json().catch(() => null);
+              const sess = sData?.data || sData || {};
+              if (sess.status === "CONNECTED" || Boolean(sess.me)) {
+                isAlreadyConnected = true;
+                break;
+              }
+              if (sess.qr) {
+                qrData = { base64: null, qr: sess.qr };
+                break;
+              }
+            }
+          }
         }
 
         if (isAlreadyConnected && !forceDisconnect) {
-          // Busca o telefone conectado
           let phone = "";
           try {
-            const statusRes = await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}`, {
-              headers: { "X-API-Key": gw.apiKey, "bypass-tunnel-reminder": "true" },
-              signal: AbortSignal.timeout(4000),
+            const statusRes = await fetch(sessionBase, {
+              headers: waGetHeaders,
+              signal: AbortSignal.timeout(8000),
             });
             if (statusRes.ok) {
               const sData = await statusRes.json();
@@ -1489,7 +1541,7 @@ async function handle(request, env) {
         }
 
         if (qrData) {
-          const qrcode = qrData.base64 || qrData.qr || qrData.qrcode || "";
+          const qrcode = qrData.base64 || qrData.qr || "";
           return json({
             success: true,
             qrcode,
@@ -1500,32 +1552,12 @@ async function handle(request, env) {
           });
         }
 
-        // Se após tentativas ainda não veio QR, checa se a sessão conectou
-        try {
-          const sRes = await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}`, {
-            headers: { "X-API-Key": gw.apiKey, "bypass-tunnel-reminder": "true" },
-            signal: AbortSignal.timeout(4000),
-          });
-          if (sRes.ok) {
-            const sData = await sRes.json();
-            const sess = sData?.data || sData || {};
-            if (sess.status === "CONNECTED" || Boolean(sess.me)) {
-              const ph = sess.me?.id ? sess.me.id.split("@")[0].split(":")[0] : (sess.phoneNumber || "");
-              return json({
-                success: true,
-                connected: true,
-                status: "connected",
-                phone: ph,
-                qrcode: "",
-                configured: true,
-              });
-            }
-          }
-        } catch (_) {}
-
         return json({
           success: false,
-          error: "gateway_unreachable",
+          error: networkFailures >= 5 ? "gateway_unreachable" : "qr_not_ready",
+          message: networkFailures >= 5
+            ? "Gateway WhatsApp inacessível no momento."
+            : "O WhatsApp ainda está inicializando a sessão. Clique novamente em Gerar QR Code em alguns segundos.",
           details: lastErrText || "Timeout aguardando inicialização do QR Code.",
           configured: true,
         }, 502);
@@ -1538,55 +1570,120 @@ async function handle(request, env) {
       try {
         if (!isAdminOrManager(profile)) return json({ error: "forbidden" }, 403);
         const gw = await getGatewayConfig(env);
-        const phone = String(body.phone || "").replace(/\D/g, "");
-        if (!phone) return json({ success: false, error: "phone_missing" }, 400);
+        let phone = String(body.phone || "").replace(/\D/g, "").replace(/^0+/, "");
+        if (!phone || phone.length < 10) return json({ success: false, error: "phone_missing", message: "Informe o telefone com DDD." }, 400);
+        // Baileys exige DDI (55 para Brasil) no pareamento por código
+        if (phone.length === 10 || phone.length === 11) {
+          phone = `55${phone}`;
+        }
+
+        const waHeaders = {
+          "X-API-Key": gw.apiKey,
+          "Content-Type": "application/json",
+          "bypass-tunnel-reminder": "true",
+        };
+        const waGetHeaders = {
+          "X-API-Key": gw.apiKey,
+          "bypass-tunnel-reminder": "true",
+        };
+        const sessionBase = `${gw.url}/sessions/${encodeURIComponent(gw.instance)}`;
 
         if (body.force === true) {
-          await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}/logout`, {
+          await fetch(`${sessionBase}/logout`, {
             method: "POST",
-            headers: { "X-API-Key": gw.apiKey, "Content-Type": "application/json", "bypass-tunnel-reminder": "true" },
+            headers: waHeaders,
             body: JSON.stringify({}),
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(10000),
           }).catch(() => null);
           await new Promise((r) => setTimeout(r, 1200));
-          await fetch(`${gw.url}/sessions/${encodeURIComponent(gw.instance)}/start`, {
+          await fetch(`${sessionBase}/start`, {
             method: "POST",
-            headers: { "X-API-Key": gw.apiKey, "Content-Type": "application/json", "bypass-tunnel-reminder": "true" },
+            headers: waHeaders,
             body: JSON.stringify({}),
+            signal: AbortSignal.timeout(12000),
+          }).catch(() => null);
+          await new Promise((r) => setTimeout(r, 2000));
+        } else {
+          // Garante que a sessão está iniciada no Baileys antes de pedir o código de pareamento
+          const curRes = await fetch(sessionBase, {
+            headers: waGetHeaders,
             signal: AbortSignal.timeout(8000),
           }).catch(() => null);
-          await new Promise((r) => setTimeout(r, 1200));
+          let needStart = true;
+          if (curRes?.ok) {
+            const curData = await curRes.json().catch(() => null);
+            const curSess = curData?.data || curData || {};
+            if (curSess.status === "CONNECTED" || Boolean(curSess.me)) {
+              const ph = curSess.me?.id ? curSess.me.id.split("@")[0].split(":")[0] : (curSess.phoneNumber || "");
+              return json({
+                success: true,
+                connected: true,
+                alreadyConnected: true,
+                status: "connected",
+                phone: ph,
+                message: "WhatsApp já está conectado com sucesso!",
+              });
+            }
+            if (curSess.hasInstance) needStart = false;
+          }
+          if (needStart) {
+            await fetch(`${sessionBase}/start`, {
+              method: "POST",
+              headers: waHeaders,
+              body: JSON.stringify({}),
+              signal: AbortSignal.timeout(12000),
+            }).catch(() => null);
+            await new Promise((r) => setTimeout(r, 2000));
+          }
         }
 
-        const pairRes = await fetch(
-          `${gw.url}/sessions/${encodeURIComponent(gw.instance)}/pair`,
-          {
+        let lastPairErr = "";
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+          const pairRes = await fetch(`${sessionBase}/pair`, {
             method: "POST",
-            headers: {
-              "X-API-Key": gw.apiKey,
-              "Content-Type": "application/json",
-              "bypass-tunnel-reminder": "true",
-            },
+            headers: waHeaders,
             body: JSON.stringify({ phoneNumber: phone }),
-            signal: AbortSignal.timeout(10000),
-          },
-        );
-        if (!pairRes.ok) {
-          const errText = await pairRes.text().catch(() => String(pairRes.status));
-          if (errText.includes("Already connected") || errText.includes('"connected":true')) {
-            return json({
-              success: true,
-              connected: true,
-              alreadyConnected: true,
-              status: "connected",
-              message: "WhatsApp já está conectado com sucesso!",
-            });
+            signal: AbortSignal.timeout(12000),
+          }).catch((e) => {
+            lastPairErr = String(e.message || e);
+            return null;
+          });
+          if (!pairRes) continue;
+
+          if (!pairRes.ok) {
+            const errText = await pairRes.text().catch(() => String(pairRes.status));
+            lastPairErr = errText;
+            if (errText.includes("Already connected") || errText.includes('"connected":true')) {
+              return json({
+                success: true,
+                connected: true,
+                alreadyConnected: true,
+                status: "connected",
+                message: "WhatsApp já está conectado com sucesso!",
+              });
+            }
+            continue;
           }
-          return json({ success: false, error: "pair_failed", details: errText });
+          const pairData = await pairRes.json().catch(() => ({}));
+          const pairingCode =
+            pairData.data?.pairingCode ||
+            pairData.pairingCode ||
+            pairData.data?.code ||
+            pairData.code ||
+            "";
+          if (pairingCode) {
+            return json({ success: true, pairingCode, phone });
+          }
+          lastPairErr = pairData?.message || pairData?.error || "Código não retornado pelo gateway.";
         }
-        const pairData = await pairRes.json();
-        const pairingCode = pairData.data?.pairingCode || pairData.pairingCode || "";
-        return json({ success: true, pairingCode });
+
+        return json({
+          success: false,
+          error: "pair_failed",
+          message: "Não foi possível gerar o código de pareamento agora. Tente pelo QR Code ou aguarde alguns segundos.",
+          details: lastPairErr,
+        });
       } catch (err) {
         return json({ success: false, error: String(err.message || err) }, 502);
       }
