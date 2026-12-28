@@ -247,6 +247,8 @@ test("PAdES e-CNPJ A1: assina PDF com PKCS#7/ByteRange valido, extrai CNPJ e blo
 
   const verified = verifyPdfPAdESStructure(signed.signedPdfBytes);
   assert.equal(verified.valid, true, verified.reason);
+  assert.equal(verified.subFilter, "ETSI.CAdES.detached");
+  assert.equal(verified.hasSigningCertificateV2, true);
   assert.equal(verified.coversFullDocument, true);
   assert.equal(verified.certificateCount, 1);
   assert.match(verified.subject, /HOUSE BURGUER 190/);
@@ -269,6 +271,23 @@ test("PAdES e-CNPJ A1: assina PDF com PKCS#7/ByteRange valido, extrai CNPJ e blo
   const status = listConfiguredCertificatesStatus(env);
   assert.equal(status.configured, true);
   assert.equal(status.certificates[0].cnpj, "12.345.678/0001-99");
+
+  // Resolucao por segredos dedicados (com suporte a split _B64 + _B64_2 e isolamento estrito por CNPJ)
+  const b64Full = pfxBytes.toString("base64");
+  const splitEnv = {
+    ECNPJ_CERT_TEIXEIRA_B64: b64Full.slice(0, 2000),
+    ECNPJ_CERT_TEIXEIRA_B64_2: b64Full.slice(2000),
+    ECNPJ_CERT_TEIXEIRA_PASS: "segredo-house",
+  };
+  const resolvedTx = resolveStoreCertificate(splitEnv, "7b8ea21a-d017-4a0f-a517-f54dd16c9087", "House Burguer 190");
+  assert.ok(resolvedTx);
+  assert.equal(inspectPfxMetadata(resolvedTx.pfxBytes, resolvedTx.passphrase).cnpj, "12.345.678/0001-99");
+  // Loja conhecida sem certificado proprio NAO pode herdar CNPJ de outra loja
+  assert.equal(resolveStoreCertificate(splitEnv, "97595134-05f0-4b1f-b99f-a97c544b2866", "House Burguer 190"), null);
+  const splitStatus = listConfiguredCertificatesStatus(splitEnv);
+  assert.equal(splitStatus.configured, true);
+  assert.equal(splitStatus.certificates.length, 1);
+  assert.equal(splitStatus.certificates[0].scope, "7b8ea21a-d017-4a0f-a517-f54dd16c9087");
 });
 
 test("Mascaramento LGPD: CPF parcial, telefone e e-mail", () => {
