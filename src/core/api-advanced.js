@@ -48,6 +48,62 @@ const employeeById = async (id) => {
   return employee;
 };
 
+const calendarDaysInclusive = (start, end) => {
+  const s = String(start || "").trim().slice(0, 10);
+  const e = String(end || s).trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e)) return 0;
+  const diff =
+    Math.round(
+      (Date.parse(`${e}T12:00:00Z`) - Date.parse(`${s}T12:00:00Z`)) / 86400000,
+    ) + 1;
+  return Number.isFinite(diff) && diff > 0 ? diff : 0;
+};
+
+const vacationTimeOffId = (feriasId) => `FERIAS-${String(feriasId || "").trim()}`;
+
+const syncVacationPointAbatement = async (vacation, employee, profile) => {
+  if (!vacation?.FeriasID || !vacation?.FuncionarioID) return null;
+  const folgaId = vacationTimeOffId(vacation.FeriasID);
+  const now = nowIso();
+  const emp = employee || (await runtime.getById("Funcionarios", vacation.FuncionarioID).catch(() => null)) || {};
+  return runtime.upsert("Folgas", {
+    FolgaID: folgaId,
+    FeriasID: vacation.FeriasID,
+    FuncionarioID: vacation.FuncionarioID,
+    NomeFuncionario: vacation.NomeFuncionario || emp.Nome || "",
+    EmailFuncionario: emp.Email || "",
+    LojaID: vacation.LojaID || emp.LojaID || "",
+    NomeLoja: emp.NomeLoja || "",
+    DataInicio: vacation.DataInicio,
+    DataFim: vacation.DataFim,
+    TipoFolga: "Férias",
+    Periodo: "Dia inteiro",
+    Origem: "Férias",
+    DescontarSaldo: false,
+    Status: "Aprovada",
+    Motivo:
+      String(vacation.Observacoes || "").trim() ||
+      `Férias (${vacation.Dias || calendarDaysInclusive(vacation.DataInicio, vacation.DataFim)} dias) — abonado automaticamente`,
+    AprovadoPor: profile?.Email || vacation.AprovadoPor || "",
+    DataAprovacao: vacation.DataAprovacao || now,
+    DataSolicitacao: vacation.DataSolicitacao || now,
+    DataAtualizacao: now,
+  });
+};
+
+const cancelVacationPointAbatement = async (feriasId, profile, reason = "") => {
+  const folgaId = vacationTimeOffId(feriasId);
+  const existing = await runtime.getById("Folgas", folgaId).catch(() => null);
+  if (!existing) return null;
+  return runtime.patch("Folgas", folgaId, {
+    Status: "Cancelada",
+    MotivoCancelamento: String(reason || "Férias canceladas"),
+    CanceladoPor: profile?.Email || "",
+    DataCancelamento: nowIso(),
+    DataAtualizacao: nowIso(),
+  });
+};
+
 const normalizedDateKey = (value) => {
   const text = String(value || "");
   return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : text;
@@ -1214,33 +1270,63 @@ export function createAdvancedHandlers() {
       );
       assert(employee && asBoolean(employee.Ativo), "Funcionário não encontrado ou inativo.");
       scopeRecord(profile, employee);
-      const days = dateRange(payload.DataInicio, payload.DataFim).length;
-      assert(days > 0 && days <= 30, "O período deve ter entre 1 e 30 dias.");
+      const start = String(payload.DataInicio || "").trim().slice(0, 10);
+      const end = String(payload.DataFim || start).trim().slice(0, 10);
+      const days = calendarDaysInclusive(start, end);
+      assert(
+        days > 0,
+        "Informe um período válido com data final igual ou posterior ao início.",
+      );
+      const autoApprove = isManager(profile);
+      const feriasId = uuid();
+      const now = nowIso();
+      const folgaVinculadaId = autoApprove ? vacationTimeOffId(feriasId) : "";
       const saved = await runtime.upsert("Ferias", {
-        FeriasID: uuid(),
+        FeriasID: feriasId,
         FuncionarioID: employee.FuncionarioID,
         NomeFuncionario: employee.Nome,
         LojaID: employee.LojaID,
         PeriodoAquisitivoInicio: payload.PeriodoAquisitivoInicio || "",
         PeriodoAquisitivoFim: payload.PeriodoAquisitivoFim || "",
-        DataInicio: payload.DataInicio,
-        DataFim: payload.DataFim,
+        DataInicio: start,
+        DataFim: end,
         Dias: days,
         Parcela: Number(payload.Parcela || 1),
         TotalParcelas: Number(payload.TotalParcelas || 1),
         AbonoPecuniario: Number(payload.AbonoPecuniario || 0),
-        Status: "Pendente",
+        Status: autoApprove ? "Aprovada" : "Pendente",
+        AbonadoAutomaticamente: autoApprove,
+        FolgaVinculadaID: folgaVinculadaId,
         SolicitadoPor: profile.Email,
-        DataSolicitacao: nowIso(),
+        DataSolicitacao: now,
+        ...(autoApprove
+          ? {
+              AprovadoPor: profile.Email,
+              DataAprovacao: now,
+            }
+          : {}),
         Observacoes: String(payload.Observacoes || ""),
       });
-      await audit("Solicitar férias", "Ferias", saved.FeriasID, {
-        after: saved,
-        employeeId: employee.FuncionarioID,
-        employeeName: employee.Nome,
-        LojaID: employee.LojaID,
-      });
-      return success(saved, "Solicitação de férias enviada.");
+      if (autoApprove) {
+        await syncVacationPointAbatement(saved, employee, profile);
+      }
+      await audit(
+        autoApprove ? "Registrar e abonar férias" : "Solicitar férias",
+        "Ferias",
+        saved.FeriasID,
+        {
+          after: saved,
+          employeeId: employee.FuncionarioID,
+          employeeName: employee.Nome,
+          LojaID: employee.LojaID,
+        },
+      );
+      return success(
+        saved,
+        autoApprove
+          ? `Férias de ${days} dia(s) registradas e abonadas automaticamente no ponto e banco de horas.`
+          : "Solicitação de férias enviada.",
+      );
     },
 
     async listarSolicitacoesFerias(args) {
@@ -1267,12 +1353,18 @@ export function createAdvancedHandlers() {
         "Somente solicitações pendentes podem receber uma decisão.",
       );
       const approved = String(decision).toLowerCase() === "aprovar";
+      const now = nowIso();
       const saved = await runtime.patch("Ferias", id, {
         Status: approved ? "Aprovada" : "Rejeitada",
+        AbonadoAutomaticamente: approved,
+        FolgaVinculadaID: approved ? vacationTimeOffId(id) : "",
         AprovadoPor: profile.Email,
-        DataAprovacao: nowIso(),
+        DataAprovacao: now,
         ObservacaoDecisao: String(observation || ""),
       });
+      if (approved) {
+        await syncVacationPointAbatement(saved, null, profile);
+      }
       await audit(approved ? "Aprovar férias" : "Rejeitar férias", "Ferias", id, {
         before: current,
         after: saved,
@@ -1281,7 +1373,12 @@ export function createAdvancedHandlers() {
         LojaID: current.LojaID,
         justificativa: String(observation || ""),
       });
-      return success(saved, approved ? "Férias aprovadas." : "Férias rejeitadas.");
+      return success(
+        saved,
+        approved
+          ? "Férias aprovadas e abonadas automaticamente no ponto e banco de horas."
+          : "Férias rejeitadas.",
+      );
     },
 
     async cancelarFerias(args) {
@@ -1299,10 +1396,14 @@ export function createAdvancedHandlers() {
       }
       const saved = await runtime.patch("Ferias", id, {
         Status: "Cancelada",
+        AbonadoAutomaticamente: false,
         CanceladoPor: profile.Email,
         DataCancelamento: nowIso(),
         ObservacaoDecisao: String(reason || ""),
       });
+      if (isManager(profile)) {
+        await cancelVacationPointAbatement(id, profile, reason);
+      }
       await audit("Cancelar férias", "Ferias", id, {
         before: current,
         after: saved,

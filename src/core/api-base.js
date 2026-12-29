@@ -145,6 +145,7 @@ const scopeRecord = (profile, record) => {
 };
 
 export const timeOffBalanceUnits = (record = {}) => {
+  if (record.DescontarSaldo === false || record.FeriasID) return 0;
   const type = String(record.TipoFolga || "Folga").toLowerCase();
   const debitTypes = [
     "férias",

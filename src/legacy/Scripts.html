@@ -3837,6 +3837,11 @@
         ? "＋ Pedir folga"
         : "＋ Criar folga";
     }
+    if ($("#vacationSubmitBtn")) {
+      $("#vacationSubmitBtn").textContent = manager
+        ? "Registrar e abonar férias"
+        : "Solicitar férias";
+    }
     if ($("#pendingTimeOffAction")) {
       $("#pendingTimeOffAction").textContent = employeeMode
         ? "＋ Pedir folga"
@@ -3903,6 +3908,7 @@
       "shift-plan",
       "calendar",
       "timeoff",
+      "vacations",
       "takeat-credit",
       "fichas",
       "reports",
@@ -4126,6 +4132,7 @@
       "shift-plan": "timeclock",
       calendar: "timeclock",
       timeoff: "timeclock",
+      vacations: "timeclock",
       "takeat-credit": "monthly-closing",
       fichas: "monthly-closing",
       reports: "monthly-closing",
@@ -4161,7 +4168,7 @@
       "shift-plan": "Ponto & Escala · Escala",
       calendar: "Ponto & Escala · Calendário",
       timeoff: "Ponto & Escala · Folgas",
-      vacations: "Férias",
+      vacations: "Ponto & Escala · Férias",
       "monthly-closing": "Financeiro & Folha · Folha Salarial",
       "takeat-credit": "Financeiro & Folha · Contas a Prazo",
       fichas: "Financeiro & Folha · Valor de Ficha",
@@ -4177,7 +4184,7 @@
     $("#pageTitle").textContent =
       (isHubNavMode && HUB_SUBVIEW_TITLES[view]) ||
       active?.textContent ||
-      ({notifications:"Avisos e lembretes",governance:"Delegações",whistleblower:"Canal de Denúncias"}[view]) ||
+      ({notifications:"Avisos e lembretes",governance:"Delegações",whistleblower:"Canal de Denúncias",vacations:"Férias"}[view]) ||
       "Jornada";
     $("#breadcrumb").textContent = "Grupo House 190 / " + $("#pageTitle").textContent;
     document.body.classList.remove("menu-open");
@@ -8200,7 +8207,11 @@
             ? `<div class="clock-row-actions"><button class="btn btn-secondary clock-adjust-btn" data-action="clock-adjust" data-id="${esc(record.RegistroPontoID || "")}">Ajustar marcação ↗</button>${autoExitBtn}</div>`
             : "—";
           if ((x.folga || x.folgaFixa) && !x.trabalhou) {
-            const label = x.folga ? "De folga" : "Folga fixa";
+            const label = x.folga
+              ? /f[eé]rias/i.test(String(x.folgaTipo || ""))
+                ? "Férias (abonado)"
+                : "De folga"
+              : "Folga fixa";
             return `<tr class="clock-off-row"><td>${esc(x.nome)}</td><td>${esc(formatDateUI(x.data))}</td><td colspan="4"><span class="status folga">${esc(label)}</span></td><td>—</td><td><span class="status folga">${esc(label)}</span></td><td>—</td></tr>`;
           }
           if (x.justificado) {
@@ -12895,7 +12906,7 @@
     var end = String($("#vacationEnd")?.value || "").trim();
     if (!start || !end) {
       preview.classList.remove("is-invalid");
-      preview.textContent = "Selecione início e fim (1 a 30 dias)";
+      preview.textContent = "Selecione início e fim";
       return;
     }
     var diff = Math.round(
@@ -12906,13 +12917,21 @@
       preview.textContent = "Data final deve ser igual ou posterior ao início";
       return;
     }
-    if (diff > 30) {
-      preview.classList.add("is-invalid");
-      preview.textContent = diff + " dias (máximo CLT: 30 dias)";
-      return;
-    }
     preview.classList.remove("is-invalid");
-    preview.textContent = diff + (diff === 1 ? " dia selecionado" : " dias selecionados");
+    preview.textContent =
+      diff +
+      (diff === 1 ? " dia selecionado" : " dias selecionados") +
+      (isManager() ? " · abono automático no ponto" : "");
+  }
+  async function syncAfterVacationChange_() {
+    state.hourBalance = null;
+    state.timeClockBalance = null;
+    state.adminHourBalances = null;
+    await Promise.allSettled([
+      loadVacations_(),
+      refreshTimeOffQuick_(true),
+      loadLivePresence_(true),
+    ]);
   }
   async function submitVacation_(event) {
     event.preventDefault();
@@ -12933,7 +12952,9 @@
           Observacoes: $("#vacationNotes").value,
         });
       },
-      "Solicitação de férias enviada.",
+      isManager()
+        ? "Férias registradas e abonadas automaticamente no ponto e banco de horas."
+        : "Solicitação de férias enviada.",
     );
     event.currentTarget.reset();
     $("#vacationInstallment").value = "1";
@@ -12941,7 +12962,7 @@
     $("#vacationAllowance").value = "0";
     updateVacationDaysPreview_();
     populateAdvancedSelects();
-    await loadVacations_();
+    await syncAfterVacationChange_();
   }
   async function loadVacations_() {
     var box = $("#vacationResult");
@@ -12991,11 +13012,12 @@
       );
     }
     var abono = Number(val(record, "AbonoPecuniario") || 0);
+    var abonado = statusClass(status) === "approved" && (val(record, "AbonadoAutomaticamente") === true || Boolean(val(record, "FolgaVinculadaID")));
     var notes = String(val(record, "Observacoes") || "").trim();
     var decisionNote = String(val(record, "ObservacaoDecisao") || "").trim();
     return (
       '<article class="request-card pending-unified-card">' +
-      '<div class="pending-all-card-top"><span class="pending-type-chip is-vacation">Férias CLT</span>' +
+      '<div class="pending-all-card-top"><span class="pending-type-chip is-vacation">Férias</span>' +
       badge(status) +
       "</div>" +
       '<div class="request-card-head">' +
@@ -13014,9 +13036,10 @@
       esc(val(record, "TotalParcelas") || 1) +
       "</span>" +
       (abono ? "<span>Abono: " + esc(abono) + "d</span>" : "") +
+      (abonado ? '<span class="status approved">Abonado no ponto</span>' : "") +
       "</div>" +
       "<p>" +
-      esc(notes || "Solicitação de férias CLT") +
+      esc(notes || "Programação de férias") +
       (decisionNote ? " · Decisão: " + esc(decisionNote) : "") +
       "</p>" +
       (actions.length
@@ -13105,9 +13128,11 @@
           observation,
         );
       },
-      decision === "aprovar" ? "Férias aprovadas." : "Férias rejeitadas.",
+      decision === "aprovar"
+        ? "Férias aprovadas e abonadas automaticamente no ponto e banco de horas."
+        : "Férias rejeitadas.",
     );
-    await loadVacations_();
+    await syncAfterVacationChange_();
   }
   async function cancelVacation_(id, button) {
     var reason = String(
@@ -13126,7 +13151,7 @@
       },
       "Solicitação de férias cancelada.",
     );
-    await loadVacations_();
+    await syncAfterVacationChange_();
   }
   async function loadSubstitutes_() {
     var b = $("#substituteSuggestBtn"),

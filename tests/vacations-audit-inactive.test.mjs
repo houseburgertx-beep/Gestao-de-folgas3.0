@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runtime } from "../src/core/runtime.js";
+import { timeOffBalanceUnits } from "../src/core/api-base.js";
 import { createAdvancedHandlers } from "../src/core/api-advanced.js";
-import { createClockHandlers } from "../src/core/api-clock.js";
+import { accumulatedHourBalance, createClockHandlers } from "../src/core/api-clock.js";
 import { createPortalHandlers } from "../src/core/api-portal.js";
 import { formatAuditDateTimeBR, isPortalEmployeeActive } from "../src/portal-gestao.js";
 
@@ -117,13 +118,22 @@ test("Auditoria: filtro por data em listarHistoricoAlteracoes usa data local da 
   });
 });
 
-test("Férias CLT: solicita para ativo, bloqueia inativo, aprova e gera trilha na Auditoria", async () => {
+test("Férias: permite qualquer quantidade de dias (ex.: 39 dias), abona automaticamente no ponto/banco sem descontar folgas extras e reverte ao cancelar", async () => {
   const db = {
     Funcionarios: [
-      { FuncionarioID: "emp-ativo", Nome: "Ana Ativa", LojaID: "loja-1", Ativo: true },
+      {
+        FuncionarioID: "emp-ativo",
+        Nome: "Ana Ativa",
+        LojaID: "loja-1",
+        NomeLoja: "House 190",
+        Ativo: true,
+        DiaFolgaPreferencial: "Segunda-feira",
+        SegundoDiaFolgaPreferencial: "Terça-feira",
+      },
       { FuncionarioID: "emp-inativo", Nome: "Joao Inativo", LojaID: "loja-1", Ativo: false },
     ],
     Ferias: [],
+    Folgas: [],
     Auditoria: [],
   };
   const adminProfile = {
@@ -132,6 +142,15 @@ test("Férias CLT: solicita para ativo, bloqueia inativo, aprova e gera trilha n
     Nome: "Gleuce",
     Email: "gleuce@house190.com",
     Perfil: "Administrador",
+    LojaID: "loja-1",
+    Ativo: true,
+  };
+  const employeeProfile = {
+    UsuarioID: "u-emp",
+    FuncionarioID: "emp-ativo",
+    Nome: "Ana Ativa",
+    Email: "ana@house190.com",
+    Perfil: "Funcionário",
     LojaID: "loja-1",
     Ativo: true,
   };
@@ -151,32 +170,105 @@ test("Férias CLT: solicita para ativo, bloqueia inativo, aprova e gera trilha n
       /inativo/i,
     );
 
-    const created = await advanced.solicitarFerias([
+    // Gestor/Admin lança 39 dias (sem trava de 30 dias) -> já aprova e abona automaticamente
+    const created39 = await advanced.solicitarFerias([
       {
         FuncionarioID: "emp-ativo",
-        DataInicio: "2027-01-10",
-        DataFim: "2027-01-24",
+        DataInicio: "2027-01-02",
+        DataFim: "2027-02-09",
         Parcela: 1,
-        TotalParcelas: 2,
+        TotalParcelas: 1,
         AbonoPecuniario: 0,
-        Observacoes: "Primeira parcela",
+        Observacoes: "Férias prolongadas",
       },
     ]);
-    assert.equal(created.success, true);
-    assert.equal(created.data.Dias, 15);
-    assert.equal(created.data.Status, "Pendente");
-    assert.equal(db.Auditoria.length, 1);
-    assert.equal(db.Auditoria[0].Acao, "Solicitar férias");
+    assert.equal(created39.success, true);
+    assert.equal(created39.data.Dias, 39);
+    assert.equal(created39.data.Status, "Aprovada");
+    assert.equal(created39.data.AbonadoAutomaticamente, true);
+    assert.equal(db.Folgas.length, 1);
+    assert.equal(db.Folgas[0].Status, "Aprovada");
+    assert.equal(db.Folgas[0].TipoFolga, "Férias");
+    assert.equal(db.Folgas[0].DescontarSaldo, false);
+    assert.equal(timeOffBalanceUnits(db.Folgas[0]), 0);
+    assert.equal(db.Auditoria[0].Acao, "Registrar e abonar férias");
 
+    // Confirma abono no banco de horas: nenhum dia de férias gera falta ou débito
+    const balance = accumulatedHourBalance({
+      employees: [db.Funcionarios[0]],
+      records: [
+        {
+          RegistroPontoID: "p-antes",
+          FuncionarioID: "emp-ativo",
+          Data: "2027-01-01",
+          TipoMarcacao: "ENTRADA",
+          DataHora: "2027-01-01T17:00:00-03:00",
+          Status: "Válido",
+        },
+        {
+          RegistroPontoID: "p-antes-saida",
+          FuncionarioID: "emp-ativo",
+          Data: "2027-01-01",
+          TipoMarcacao: "SAIDA_FINAL",
+          DataHora: "2027-01-01T23:00:00-03:00",
+          Status: "Válido",
+        },
+      ],
+      schedules: [
+        {
+          FuncionarioID: "emp-ativo",
+          Ativa: true,
+          CargaDiariaMinutos: 360,
+          DuracaoIntervaloMinutos: 0,
+          DiasTrabalho: "0,3,4,5,6",
+        },
+      ],
+      timeOff: db.Folgas,
+      justifications: [],
+      movements: [],
+      throughMonth: "2027-01",
+      currentDate: "2027-01-25",
+    });
+    assert.equal(balance.employees[0].saldoMinutos, 0);
+    assert.equal(balance.employees[0].pendencias, 0);
+
+    // Cancelar férias pela gestão cancela também a folga de abono vinculada
+    const cancelled = await advanced.cancelarFerias([
+      created39.data.FeriasID,
+      "Reagendamento solicitado",
+    ]);
+    assert.equal(cancelled.success, true);
+    assert.equal(db.Folgas[0].Status, "Cancelada");
+  });
+
+  // Fluxo do colaborador: entra Pendente e ao gestor aprovar cria o abono automático
+  await withMockRuntime(db, employeeProfile, async () => {
+    const advanced = createAdvancedHandlers();
+    const empReq = await advanced.solicitarFerias([
+      {
+        FuncionarioID: "emp-ativo",
+        DataInicio: "2027-03-01",
+        DataFim: "2027-04-04",
+      },
+    ]);
+    assert.equal(empReq.data.Dias, 35);
+    assert.equal(empReq.data.Status, "Pendente");
+    assert.equal(empReq.data.AbonadoAutomaticamente, false);
+  });
+
+  await withMockRuntime(db, adminProfile, async () => {
+    const advanced = createAdvancedHandlers();
+    const pendingVac = db.Ferias.find((f) => f.Status === "Pendente");
     const approved = await advanced.decidirFerias([
-      created.data.FeriasID,
+      pendingVac.FeriasID,
       "aprovar",
       "Aprovado pela gestão",
     ]);
-    assert.equal(approved.success, true);
     assert.equal(approved.data.Status, "Aprovada");
-    assert.equal(db.Auditoria.length, 2);
-    assert.equal(db.Auditoria[1].Acao, "Aprovar férias");
+    assert.equal(approved.data.AbonadoAutomaticamente, true);
+    const linked = db.Folgas.find((f) => f.FeriasID === pendingVac.FeriasID);
+    assert.ok(linked, "Deve criar registro de abono vinculado em Folgas");
+    assert.equal(linked.Status, "Aprovada");
   });
 });
 
@@ -245,12 +337,15 @@ test("UI e Navegação: Férias reativada, Auditoria exibe Data e horário compl
     readFile(new URL("../src/journey.js", import.meta.url), "utf8"),
   ]);
 
-  // 1. Férias na sidebar, view dedicada, hub Ponto & Escala, Central de Demandas e Dashboard do colaborador
-  assert.match(indexHtml, /data-view="vacations"[\s\S]*?<b>Férias<\/b>/);
+  // 1. Férias fora da aba lateral, dentro de Ponto & Escala, Central de Demandas e Dashboard do colaborador
+  assert.doesNotMatch(indexHtml, /class="nav-item"[^>]*data-view="vacations"/);
   assert.match(indexHtml, /<section id="view-vacations"/);
   assert.match(indexHtml, /data-pending-filter="vacations"/);
   assert.match(indexHtml, /id="vacationPendingCards"/);
   assert.match(portalJs, /\{\s*view:\s*"vacations",\s*label:\s*"Férias"/);
+  assert.match(scriptsHtml, /vacations:\s*"timeclock"/);
+  assert.match(scriptsHtml, /vacations:\s*"Ponto & Escala · Férias"/);
+  assert.doesNotMatch(scriptsHtml, /máximo CLT: 30 dias/);
   assert.match(portalJs, /data-view-target="vacations"[^>]*>Férias<\/button>/);
   assert.match(journeyJs, /data-view-target="vacations">Pedir férias<\/button>/);
 

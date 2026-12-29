@@ -1541,6 +1541,7 @@ async function clockContext(filters = {}) {
         saldoPendente: balanceState.pending,
         revisaoObrigatoria: metrics.reviewRequired,
         folga: !!approvedOff,
+        folgaTipo: approvedOff?.TipoFolga || "",
         folgaFixa: fixed,
         trabalhou: rows.length > 0,
         justificado: !!justification,
@@ -1596,7 +1597,9 @@ async function clockContext(filters = {}) {
     flexibleTwoShifts: asBoolean(ownSchedule?.HorarioFlexivelDoisTurnos),
     offToday: !!todayTimeOff || fixedOff,
     offTodayLabel: todayTimeOff
-      ? "De folga hoje"
+      ? /f[eé]rias/i.test(String(todayTimeOff.TipoFolga || ""))
+        ? "De férias hoje"
+        : "De folga hoje"
       : fixedOff
         ? "Folga fixa hoje"
         : "",
@@ -1704,7 +1707,9 @@ async function quickClockContext() {
     flexibleTwoShifts: asBoolean(schedule?.HorarioFlexivelDoisTurnos),
     offToday: !!approvedOff || fixedOff,
     offTodayLabel: approvedOff
-      ? "De folga hoje"
+      ? /f[eé]rias/i.test(String(approvedOff.TipoFolga || ""))
+        ? "De férias hoje"
+        : "De folga hoje"
       : fixedOff
         ? "Folga fixa hoje"
         : "",
