@@ -174,6 +174,7 @@ test("UI e Worker integram OTP, Termo de Aceite, verificacao publica (?verificar
   assert.match(docsJs, /\/documents\/otp\/verify/);
   assert.match(docsJs, /\/documents\/verify/);
   assert.match(docsJs, /openElectronicAcceptanceTermModal/);
+  assert.match(docsJs, /^export function cropSignatureCanvas\(/m);
   assert.match(docsJs, /docVerifyFileInput/);
   assert.match(mainJs, /searchParams\)\.get\("verificar"\)|URLSearchParams\(window\.location\.search\)\.get\("verificar"\)/);
   assert.match(indexHtml, /openDocumentVerifyDialog/);
