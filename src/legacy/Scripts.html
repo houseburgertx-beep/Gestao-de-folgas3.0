@@ -41,6 +41,8 @@
     adminHourBalances: null,
     adminHourBalanceNegativeOnly: false,
     adminHourBalancePendingOnly: false,
+    showInactiveEmployees: false,
+    showInactiveAccess: false,
     hourBalancePendingsEmployeeId: "",
     returnToPendingsEmployeeId: "",
     hourBalanceAdjustmentRequestId: "",
@@ -922,6 +924,57 @@
     const s = iso(d);
     return s ? s.split("-").reverse().join("/") : "—";
   };
+  const dateTimeBRParts_ = (raw) => {
+    const s = String(raw || "").trim();
+    if (!s) return { date: "—", time: "—", full: "—" };
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const date = s.split("-").reverse().join("/");
+      return { date, time: "—", full: date };
+    }
+    const dt = new Date(s);
+    if (!Number.isFinite(dt.getTime())) {
+      const clean = s.replace("T", " ").slice(0, 19);
+      const [dPart, tPart] = clean.split(" ");
+      return { date: dPart || clean, time: tPart || "—", full: clean };
+    }
+    const date = dt.toLocaleDateString("pt-BR", {
+      timeZone: "America/Bahia",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    });
+    const time = dt.toLocaleTimeString("pt-BR", {
+      timeZone: "America/Bahia",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    return { date, time, full: `${date} às ${time}` };
+  };
+  const dateTimeBR = (raw) => dateTimeBRParts_(raw).full;
+  function isEmployeeActive_(emp) {
+    if (!emp) return false;
+    const rawActive = val(emp, "Ativo", "ativo");
+    if (rawActive === false) return false;
+    const normActive = String(rawActive ?? "").trim().toLowerCase();
+    if (["false", "0", "nao", "não", "inativo", "inactive", "desligado"].includes(normActive)) {
+      return false;
+    }
+    const rawStatus = String(val(emp, "Status", "status") || "").trim().toLowerCase();
+    if (["inativo", "inactive", "desligado", "demitido"].includes(rawStatus)) {
+      return false;
+    }
+    return true;
+  }
+  function isEmployeeInactiveById_(employeeId) {
+    const key = String(employeeId || "").trim();
+    if (!key) return false;
+    const emp = arr(state.employees).find(
+      (item) => String(idOf(item, "Funcionario")) === key,
+    );
+    return Boolean(emp && !isEmployeeActive_(emp));
+  }
   const formatDateUI = dateBR;
   const idOf = (o, type) => val(o, type + "ID", type + "Id", "id");
   function upsertState(listName, record, type) {
@@ -1256,7 +1309,7 @@
       const target = event.target.closest("[data-view-target]");
       if (target && !target.disabled) {
         const pendingFilter = target.dataset.pendingFilterTarget;
-        if (["all", "timeoff", "clock", "swaps", "vale"].includes(pendingFilter)) state.pendingCenter.filter = pendingFilter;
+        if (["all", "timeoff", "vacations", "clock", "swaps", "vale", "atestados"].includes(pendingFilter)) state.pendingCenter.filter = pendingFilter;
         switchView(target.dataset.viewTarget);
       }
     });
@@ -1629,6 +1682,18 @@
     }
     if ($("#employeeSearch")) $("#employeeSearch").oninput = renderEmployees;
     if ($("#employeeStoreFilter")) $("#employeeStoreFilter").onchange = renderEmployees;
+    if ($("#toggleInactiveEmployeesBtn")) {
+      $("#toggleInactiveEmployeesBtn").onclick = () => {
+        state.showInactiveEmployees = !state.showInactiveEmployees;
+        renderEmployees();
+      };
+    }
+    if ($("#toggleInactiveAccessBtn")) {
+      $("#toggleInactiveAccessBtn").onclick = () => {
+        state.showInactiveAccess = !state.showInactiveAccess;
+        renderAccess();
+      };
+    }
     if ($("#newOperationalRuleBtn")) $("#newOperationalRuleBtn").onclick = openOperationalRuleDialog;
     if ($("#operationalRuleForm")) $("#operationalRuleForm").onsubmit = saveOperationalRuleUI;
     if ($("#newSwapBtn")) $("#newSwapBtn").onclick = openSwapDialog;
@@ -1735,14 +1800,7 @@
       };
     }
     $$('[data-open-vacations]').forEach((button) => {
-      button.addEventListener("click", () =>
-        setTimeout(() => {
-          const tool = $("#vacationTool");
-          if (!tool) return;
-          tool.open = true;
-          tool.scrollIntoView({ behavior: "smooth", block: "start" });
-        }, 80),
-      );
+      button.addEventListener("click", () => switchView("vacations"));
     });
     document.addEventListener("click", handleActions);
     initAdvancedUI();
@@ -2653,9 +2711,16 @@
       refresh.textContent = "↻ Atualizar";
     }
   }
+  function formatSignedMinutes_(minutes) {
+    const total = Number(minutes || 0);
+    const abs = Math.abs(Math.round(total));
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    return `${total < 0 ? "-" : "+"}${h}h ${String(m).padStart(2, "0")}min`;
+  }
   function renderAdminHourBalances_() {
     const data = state.adminHourBalances || {},
-      all = arr(data.employees),
+      all = arr(data.employees).filter((item) => isEmployeeActive_(item)),
       query = String($("#adminHourBalanceSearch").value || "")
         .trim()
         .toLowerCase(),
@@ -2669,10 +2734,17 @@
             .toLowerCase()
             .includes(query),
       );
+    const activeTotalMinutos = all.reduce(
+      (sum, item) => sum + Number(item.saldoMinutos || 0),
+      0,
+    );
     $("#adminHourBalanceCount").textContent = all.length;
-    $("#adminHourBalanceTotal").textContent = data.totalTexto || "+0h 00min";
+    $("#adminHourBalanceTotal").textContent =
+      all.length || data.totalTexto
+        ? formatSignedMinutes_(activeTotalMinutos)
+        : "+0h 00min";
     $("#adminHourBalanceTotal").style.color =
-      Number(data.totalMinutos || 0) < 0 ? "var(--danger)" : "var(--success)";
+      activeTotalMinutos < 0 ? "var(--danger)" : "var(--success)";
     const totalCard = $("#adminHourBalanceTotalCard");
     if (totalCard) {
       totalCard.setAttribute(
@@ -3852,6 +3924,7 @@
       const employeeViews = [
         "dashboard",
         "timeoff",
+        "vacations",
         "timeclock",
         "pending-center",
         "notifications",
@@ -3877,6 +3950,7 @@
         "dashboard",
         "calendar",
         "timeoff",
+        "vacations",
         "timeclock",
         "notifications",
         "shift-plan",
@@ -4087,6 +4161,7 @@
       "shift-plan": "Ponto & Escala · Escala",
       calendar: "Ponto & Escala · Calendário",
       timeoff: "Ponto & Escala · Folgas",
+      vacations: "Férias",
       "monthly-closing": "Financeiro & Folha · Folha Salarial",
       "takeat-credit": "Financeiro & Folha · Contas a Prazo",
       fichas: "Financeiro & Folha · Valor de Ficha",
@@ -4164,7 +4239,7 @@
 
     const routeParams = new URLSearchParams(location.search);
     const pushView = routeParams.get("view") || routeParams.get("tab");
-    if (["timeclock","notifications","documents","whistleblower","tasks","timeoff","takeat-credit"].includes(pushView)) {
+    if (["timeclock","notifications","documents","whistleblower","tasks","timeoff","vacations","takeat-credit"].includes(pushView)) {
       const url = new URL(location.href); url.searchParams.delete("view"); url.searchParams.delete("tab"); history.replaceState(null,"",url);
       switchView(pushView); return;
     }
@@ -4186,6 +4261,11 @@
     else if (view === "timeoff") {
       renderTimeOff();
       refreshTimeOffQuick_(true);
+    }
+    else if (view === "vacations") {
+      populateAdvancedSelects();
+      updateVacationDaysPreview_();
+      loadVacations_().catch(() => {});
     }
     else if (view === "pending-center") {
       loadPendingCenter_();
@@ -4783,8 +4863,12 @@
       x.setDate(start.getDate() + i);
       const ds = iso(x);
 
-      // Somente folgas pendentes, aprovadas ou concluídas marcam o dia.
-      const has = state.timeOff.some((record) => timeOffCoversDate(record, ds));
+      // Somente folgas pendentes, aprovadas ou concluídas de colaboradores ativos marcam o dia.
+      const has = state.timeOff.some(
+        (record) =>
+          !isEmployeeInactiveById_(val(record, "FuncionarioID", "funcionarioId")) &&
+          timeOffCoversDate(record, ds),
+      );
 
       // Folgas fixas recorrentes continuam sendo exibidas normalmente.
       const fixed = fixedEventsForDate(ds).length > 0;
@@ -4986,6 +5070,7 @@
     renderTimeOffBalancesStrip_(q);
     const rows = state.timeOff.filter(
       (x) =>
+        !isEmployeeInactiveById_(val(x, "FuncionarioID", "funcionarioId")) &&
         (!q ||
           val(x, "NomeFuncionario", "nomeFuncionario")
             .toLowerCase()
@@ -5068,9 +5153,10 @@
   function renderRequests() {
     const rows = state.timeOff
       .filter((x) =>
-        isManager()
+        !isEmployeeInactiveById_(val(x, "FuncionarioID", "funcionarioId")) &&
+        (isManager()
           ? statusClass(val(x, "Status", "status")) === "pending"
-          : true,
+          : true),
       )
       .sort((a, b) =>
         String(
@@ -5109,20 +5195,31 @@
   }
 
   function pendingCenterCounts_() {
-    const timeOff =
-        state.timeOff.filter(
-          (item) => statusClass(val(item, "Status", "status")) === "pending",
-        ).length +
-        state.vacations.filter(
-          (item) => statusClass(val(item, "Status", "status")) === "pending",
-        ).length,
+    const timeOff = state.timeOff.filter(
+        (item) =>
+          !isEmployeeInactiveById_(val(item, "FuncionarioID", "funcionarioId")) &&
+          statusClass(val(item, "Status", "status")) === "pending",
+      ).length,
+      vacations = arr(state.vacations).filter(
+        (item) =>
+          !isEmployeeInactiveById_(val(item, "FuncionarioID", "funcionarioId")) &&
+          statusClass(val(item, "Status", "status")) === "pending",
+      ).length,
       clock = arr((state.timeClock || {}).adjustments).filter(
-        (item) => String(item.Status || "") === "Pendente",
+        (item) =>
+          !isEmployeeInactiveById_(item.FuncionarioID) &&
+          String(item.Status || "") === "Pendente",
       ).length,
       currentEmployeeId = String(
         val(state.user, "funcionarioId", "FuncionarioID", "id") || "",
       ),
       swaps = arr(state.swaps).filter((item) => {
+        if (
+          isEmployeeInactiveById_(val(item, "FuncionarioOrigemID")) ||
+          isEmployeeInactiveById_(val(item, "FuncionarioDestinoID"))
+        ) {
+          return false;
+        }
         const status = String(val(item, "Status") || "");
         if (isManager()) return status === "Aguardando gestor";
         if (status === "Aguardando aceite")
@@ -5153,12 +5250,13 @@
     );
     return {
       timeOff: timeOff,
+      vacations: vacations,
       clock: clock,
       swaps: swaps,
       vales: vales,
       atestados: atestados,
       onboarding: onboarding,
-      total: timeOff + clock + swaps + vales + atestados + onboarding,
+      total: timeOff + vacations + clock + swaps + vales + atestados + onboarding,
     };
   }
 
@@ -5170,11 +5268,13 @@
         pendingTotalMetric: counts.total,
         pendingAllFilterCount: counts.total,
         pendingTimeOffMetric: counts.timeOff,
+        pendingVacationMetric: counts.vacations,
         pendingClockMetric: counts.clock,
         pendingSwapMetric: counts.swaps,
         pendingValeMetric: counts.vales,
         pendingAtestadoMetric: counts.atestados,
         pendingTimeOffFilterCount: counts.timeOff,
+        pendingVacationFilterCount: counts.vacations,
         pendingClockFilterCount: counts.clock,
         pendingSwapFilterCount: counts.swaps,
         pendingValeFilterCount: counts.vales,
@@ -5212,7 +5312,8 @@
     // 1. Folgas
     state.timeOff
       .filter((x) =>
-        manager ? statusClass(val(x, "Status", "status")) === "pending" : true,
+        !isEmployeeInactiveById_(val(x, "FuncionarioID", "funcionarioId")) &&
+        (manager ? statusClass(val(x, "Status", "status")) === "pending" : true),
       )
       .slice(0, manager ? 50 : 20)
       .forEach((x) => {
@@ -5252,7 +5353,9 @@
 
     // 2. Ajustes de ponto
     const clockLabels = clockActionLabels_();
-    const clockAdjustments = arr((state.timeClock || {}).adjustments);
+    const clockAdjustments = arr((state.timeClock || {}).adjustments).filter(
+      (a) => !isEmployeeInactiveById_(a.FuncionarioID),
+    );
     const visibleClock = (
       manager
         ? clockAdjustments.filter((a) => String(a.Status || "") === "Pendente")
@@ -5324,7 +5427,8 @@
     // 4. Férias CLT
     const visibleVacations = arr(state.vacations)
       .filter((v) =>
-        manager ? statusClass(val(v, "Status", "status")) === "pending" : true,
+        !isEmployeeInactiveById_(val(v, "FuncionarioID", "funcionarioId")) &&
+        (manager ? statusClass(val(v, "Status", "status")) === "pending" : true),
       )
       .slice(0, 20);
     visibleVacations.forEach((record) => {
@@ -5376,7 +5480,7 @@
   }
 
   function setPendingCenterFilter_(filter, silent) {
-    const allowed = ["all", "timeoff", "clock", "swaps", "vale", "atestados", "documents", "onboarding"];
+    const allowed = ["all", "timeoff", "vacations", "clock", "swaps", "vale", "atestados", "documents", "onboarding"];
     filter = allowed.includes(filter) ? filter : "all";
     state.pendingCenter.filter = filter;
     $$(".pending-filter-bar [data-pending-filter]").forEach((button) => {
@@ -5455,7 +5559,7 @@
     }
     const q = $("#employeeSearch").value.toLowerCase(),
       store = $("#employeeStoreFilter").value;
-    const rows = state.employees.filter(
+    const baseList = state.employees.filter(
       (x) =>
         !isOnboardingOnlyPending_(x) &&
         (!q ||
@@ -5464,6 +5568,23 @@
             .includes(q)) &&
         (!store || String(val(x, "LojaID", "lojaId")) === store),
     );
+    const inactiveCount = state.employees.filter(
+      (x) =>
+        !isOnboardingOnlyPending_(x) &&
+        !isEmployeeActive_(x) &&
+        (!store || String(val(x, "LojaID", "lojaId")) === store),
+    ).length;
+    const toggleBtn = $("#toggleInactiveEmployeesBtn");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("hidden", inactiveCount === 0);
+      toggleBtn.setAttribute("aria-pressed", String(Boolean(state.showInactiveEmployees)));
+      toggleBtn.textContent = state.showInactiveEmployees
+        ? `Ocultar inativos (${inactiveCount})`
+        : `Mostrar inativos (${inactiveCount})`;
+    }
+    const rows = state.showInactiveEmployees
+      ? baseList
+      : baseList.filter((x) => isEmployeeActive_(x));
     $("#employeeBody").innerHTML =
       rows
         .map((x) => {
@@ -5761,6 +5882,7 @@
   function renderStores() {
     const count = {};
     state.employees.forEach((e) => {
+      if (isOnboardingOnlyPending_(e) || !isEmployeeActive_(e)) return;
       const id = val(e, "LojaID", "lojaId");
       count[id] = (count[id] || 0) + 1;
     });
@@ -5825,6 +5947,8 @@
       withoutAccess = state.employees
         .filter(
           (x) =>
+            !isOnboardingOnlyPending_(x) &&
+            isEmployeeActive_(x) &&
             !linkedIds.has(String(idOf(x, "Funcionario"))) &&
             !linkedEmails.has(
               String(val(x, "Email", "email"))
@@ -5833,7 +5957,26 @@
             ),
         )
         .map((x) => Object.assign({ _hasAccess: false }, x)),
-      rows = users.concat(withoutAccess);
+      allRows = users.concat(withoutAccess),
+      isAccessRowActive = (x) => {
+        if (!x._hasAccess) return isEmployeeActive_(x);
+        if (!bool(val(x, "Ativo", "ativo"))) return false;
+        const empId = val(x, "FuncionarioID", "funcionarioId");
+        if (empId && isEmployeeInactiveById_(empId)) return false;
+        return true;
+      },
+      inactiveAccessCount = allRows.filter((x) => !isAccessRowActive(x)).length,
+      rows = state.showInactiveAccess
+        ? allRows
+        : allRows.filter(isAccessRowActive);
+    const toggleAccessBtn = $("#toggleInactiveAccessBtn");
+    if (toggleAccessBtn) {
+      toggleAccessBtn.classList.toggle("hidden", inactiveAccessCount === 0);
+      toggleAccessBtn.setAttribute("aria-pressed", String(Boolean(state.showInactiveAccess)));
+      toggleAccessBtn.textContent = state.showInactiveAccess
+        ? `Ocultar inativos (${inactiveAccessCount})`
+        : `Mostrar inativos (${inactiveAccessCount})`;
+    }
     $("#activeUsersMetric").textContent = users.filter((x) =>
       bool(val(x, "Ativo", "ativo")),
     ).length;
@@ -5976,6 +6119,7 @@
        * mas são descartadas antes de montar os eventos visuais do calendário.
        */
       if (!isTimeOffVisibleOnCalendar(x)) return;
+      if (isEmployeeInactiveById_(val(x, "FuncionarioID", "funcionarioId"))) return;
 
       if (store && String(val(x, "LojaID", "lojaId")) !== store) return;
       if (
@@ -6172,7 +6316,7 @@
         .join("");
     el.value = old;
   }
-  function fillEmployeeSelect(sel, store = "", allowAll = false) {
+  function fillEmployeeSelect(sel, store = "", allowAll = false, includeInactive = false) {
     const el = $(sel);
     if (!el) {
       console.warn("Campo de funcionário não encontrado:", sel);
@@ -6180,7 +6324,9 @@
     }
     const old = el.value,
       rows = state.employees.filter(
-        (x) => !store || String(val(x, "LojaID", "lojaId")) === String(store),
+        (x) =>
+          (includeInactive || (isEmployeeActive_(x) && !isOnboardingOnlyPending_(x))) &&
+          (!store || String(val(x, "LojaID", "lojaId")) === String(store)),
       );
     el.innerHTML =
       `<option value="">${allowAll ? "Todos os funcionários" : "Selecione"}</option>` +
@@ -7483,13 +7629,17 @@
   }
   async function loadAudit() {
     try {
+      if (typeof window.loadPortalAuditHistory === "function") {
+        await window.loadPortalAuditHistory();
+        return;
+      }
       state.audit = arr(await call(FN.audit, {}));
       $("#auditBody").innerHTML =
         state.audit
-          .map(
-            (x) =>
-              `<tr><td>${dateBR(val(x, "DataHora", "dataHora"))}</td><td>${esc(val(x, "EmailUtilizador", "emailUtilizador"))}</td><td>${esc(val(x, "Acao", "acao"))}</td><td>${esc(val(x, "Modulo", "modulo"))}</td><td>${esc(val(x, "RegistoID", "registoId"))}</td><td>${badge(val(x, "Resultado", "resultado"))}</td></tr>`,
-          )
+          .map((x) => {
+            const dt = dateTimeBRParts_(val(x, "Quando", "DataHora", "dataHora"));
+            return `<tr><td class="audit-datetime-cell" title="${esc(dt.full)}"><strong>${esc(dt.date)}</strong><span class="audit-time-sub">${esc(dt.time)}</span></td><td>${esc(val(x, "EmailUtilizador", "emailUtilizador"))}</td><td>${esc(val(x, "Acao", "acao"))}</td><td>${esc(val(x, "Modulo", "modulo"))}</td><td>${esc(val(x, "RegistoID", "registoId"))}</td><td>${badge(val(x, "Resultado", "resultado"))}</td></tr>`;
+          })
           .join("") || empty(6);
     } catch (e) {
       toast(e.message, true);
@@ -7935,6 +8085,7 @@
       teamOnlyView
         ? arr(d.records).filter(
             (record) =>
+              !isEmployeeInactiveById_(record.FuncionarioID) &&
               String(record.Status || "") !== "Substituído" &&
               normalizeClockDay_(record.Data) === operationalDay,
           )
@@ -7990,6 +8141,7 @@
       `<p class="empty-state">${teamOnlyView ? "Nenhuma marcação registrada hoje pela equipe." : "Nenhuma marcação hoje."}</p>`;
 
     const opts = arr(d.employees)
+      .filter((e) => isEmployeeActive_(e) && !isOnboardingOnlyPending_(e))
       .map(
         (e) =>
           `<option value="${esc(idOf(e, "Funcionario"))}">${esc(val(e, "Nome", "nome"))}</option>`,
@@ -8004,7 +8156,9 @@
         $("#clockMonth").value || d.month || iso(new Date()).slice(0, 7),
       ),
       visibleDays = arr(d.days).filter(
-        (day) => normalizeClockDay_(day.data) === selectedDay,
+        (day) =>
+          !isEmployeeInactiveById_(day.funcionarioId) &&
+          normalizeClockDay_(day.data) === selectedDay,
       ),
       daySummary = $("#clockDaySummary");
     if (daySummary) {
@@ -8068,8 +8222,11 @@
         })
         .join("") ||
       empty(9, `Nenhum ponto em ${formatDateUI(selectedDay)}.`);
-    const pending = arr(d.adjustments).filter((a) => a.Status === "Pendente"),
-      visibleAdjustments = (isManager() ? pending : arr(d.adjustments))
+    const activeAdjustments = arr(d.adjustments).filter(
+        (a) => !isEmployeeInactiveById_(a.FuncionarioID),
+      ),
+      pending = activeAdjustments.filter((a) => a.Status === "Pendente"),
+      visibleAdjustments = (isManager() ? pending : activeAdjustments)
         .slice()
         .sort((a, b) =>
           String(b.DataSolicitacao || b.DataHoraSolicitada || "").localeCompare(
@@ -8233,7 +8390,7 @@
     allDays.forEach((day) => {
       const empId = String(day.funcionarioId);
       const emp = employeeMap.get(empId);
-      if (!emp) return;
+      if (!emp || !isEmployeeActive_(emp)) return;
       const empStore = String(val(emp, "LojaID", "lojaId") || "");
       if (storeFilter && empStore !== String(storeFilter)) return;
 
@@ -9962,6 +10119,7 @@
           ? state.timeClock.employees
           : state.employees,
       )
+        .filter((employee) => isEmployeeActive_(employee) && !isOnboardingOnlyPending_(employee))
         .slice()
         .sort((a, b) =>
           String(val(a, "Nome", "nome")).localeCompare(
@@ -12441,6 +12599,9 @@
       esc(placeholder || "Selecione") +
       "</option>" +
       state.employees
+        .filter(function (e) {
+          return isEmployeeActive_(e) && !isOnboardingOnlyPending_(e);
+        })
         .map(function (e) {
           return (
             '<option value="' +
@@ -12626,6 +12787,16 @@
       $("#vacationForm").onsubmit = submitVacation_;
     if ($("#vacationRefreshBtn"))
       $("#vacationRefreshBtn").onclick = loadVacations_;
+    if ($("#vacationStatusFilter"))
+      $("#vacationStatusFilter").onchange = renderVacations_;
+    if ($("#vacationStart")) {
+      $("#vacationStart").oninput = updateVacationDaysPreview_;
+      $("#vacationStart").onchange = updateVacationDaysPreview_;
+    }
+    if ($("#vacationEnd")) {
+      $("#vacationEnd").oninput = updateVacationDaysPreview_;
+      $("#vacationEnd").onchange = updateVacationDaysPreview_;
+    }
     if ($("#announcementForm"))
       $("#announcementForm").onsubmit = submitAnnouncement_;
     if ($("#pollForm")) $("#pollForm").onsubmit = submitPoll_;
@@ -12717,6 +12888,32 @@
     );
     loadOnboarding_();
   }
+  function updateVacationDaysPreview_() {
+    var preview = $("#vacationDaysPreview");
+    if (!preview) return;
+    var start = String($("#vacationStart")?.value || "").trim();
+    var end = String($("#vacationEnd")?.value || "").trim();
+    if (!start || !end) {
+      preview.classList.remove("is-invalid");
+      preview.textContent = "Selecione início e fim (1 a 30 dias)";
+      return;
+    }
+    var diff = Math.round(
+      (new Date(end + "T12:00:00") - new Date(start + "T12:00:00")) / 86400000,
+    ) + 1;
+    if (!Number.isFinite(diff) || diff <= 0) {
+      preview.classList.add("is-invalid");
+      preview.textContent = "Data final deve ser igual ou posterior ao início";
+      return;
+    }
+    if (diff > 30) {
+      preview.classList.add("is-invalid");
+      preview.textContent = diff + " dias (máximo CLT: 30 dias)";
+      return;
+    }
+    preview.classList.remove("is-invalid");
+    preview.textContent = diff + (diff === 1 ? " dia selecionado" : " dias selecionados");
+  }
   async function submitVacation_(event) {
     event.preventDefault();
     var button = event.submitter;
@@ -12742,12 +12939,14 @@
     $("#vacationInstallment").value = "1";
     $("#vacationInstallments").value = "1";
     $("#vacationAllowance").value = "0";
+    updateVacationDaysPreview_();
     populateAdvancedSelects();
     await loadVacations_();
   }
   async function loadVacations_() {
     var box = $("#vacationResult");
-    if (!box || !sessionToken()) return;
+    var pendingBox = $("#vacationPendingCards");
+    if ((!box && !pendingBox) || !sessionToken()) return;
     var button = $("#vacationRefreshBtn");
     setAdvancedBusy_(button, true, "Atualizando…");
     try {
@@ -12757,73 +12956,135 @@
       renderVacations_();
       renderPendingCenterSummary_();
     } catch (error) {
-      box.innerHTML =
-        '<div class="empty-state">' + esc(error.message) + "</div>";
+      if (box) {
+        box.innerHTML =
+          '<div class="empty-state">' + esc(error.message) + "</div>";
+      }
       throw error;
     } finally {
       setAdvancedBusy_(button, false);
     }
   }
+  function buildVacationCardHtml_(record, currentEmployeeId) {
+    var id = String(val(record, "FeriasID") || "");
+    var status = String(val(record, "Status") || "Pendente");
+    var reqRaw = extractRequestDateRaw_(record);
+    var pending = statusClass(status) === "pending";
+    var cancellable = pending || statusClass(status) === "approved";
+    var own = String(val(record, "FuncionarioID")) === currentEmployeeId;
+    var actions = [];
+    if (pending && isManager()) {
+      actions.push(
+        '<button class="btn btn-secondary" type="button" onclick="decideVacation_(\'' +
+          esc(id) +
+          "','rejeitar',this)\">Rejeitar</button>",
+        '<button class="btn btn-primary" type="button" onclick="decideVacation_(\'' +
+          esc(id) +
+          "','aprovar',this)\">Aprovar</button>",
+      );
+    }
+    if (cancellable && (own || isManager())) {
+      actions.push(
+        '<button class="btn btn-ghost" type="button" onclick="cancelVacation_(\'' +
+          esc(id) +
+          "',this)\">Cancelar</button>",
+      );
+    }
+    var abono = Number(val(record, "AbonoPecuniario") || 0);
+    var notes = String(val(record, "Observacoes") || "").trim();
+    var decisionNote = String(val(record, "ObservacaoDecisao") || "").trim();
+    return (
+      '<article class="request-card pending-unified-card">' +
+      '<div class="pending-all-card-top"><span class="pending-type-chip is-vacation">Férias CLT</span>' +
+      badge(status) +
+      "</div>" +
+      '<div class="request-card-head">' +
+      person(val(record, "NomeFuncionario") || "Funcionário") +
+      "</div>" +
+      requestDateBannerHtml_(reqRaw) +
+      '<div class="pending-card-meta"><span><strong>' +
+      dateBR(val(record, "DataInicio")) +
+      " até " +
+      dateBR(val(record, "DataFim")) +
+      "</strong></span><span>" +
+      esc(val(record, "Dias") || 0) +
+      " dias</span><span>Parcela " +
+      esc(val(record, "Parcela") || 1) +
+      "/" +
+      esc(val(record, "TotalParcelas") || 1) +
+      "</span>" +
+      (abono ? "<span>Abono: " + esc(abono) + "d</span>" : "") +
+      "</div>" +
+      "<p>" +
+      esc(notes || "Solicitação de férias CLT") +
+      (decisionNote ? " · Decisão: " + esc(decisionNote) : "") +
+      "</p>" +
+      (actions.length
+        ? '<div class="request-card-actions">' + actions.join("") + "</div>"
+        : "") +
+      "</article>"
+    );
+  }
   function renderVacations_() {
     var box = $("#vacationResult");
-    if (!box) return;
+    var pendingBox = $("#vacationPendingCards");
     var currentEmployeeId = String(
       val(state.user, "funcionarioId", "FuncionarioID", "id") || "",
     );
-    box.classList.toggle("empty-state", !state.vacations.length);
-    box.innerHTML =
-      state.vacations
-        .map(function (record) {
-          var id = String(val(record, "FeriasID") || "");
-          var status = String(val(record, "Status") || "Pendente");
-          var reqRaw = extractRequestDateRaw_(record);
-          var pending = statusClass(status) === "pending";
-          var cancellable =
-            pending || statusClass(status) === "approved";
-          var own =
-            String(val(record, "FuncionarioID")) === currentEmployeeId;
-          var actions = "";
-          if (pending && isManager()) {
-            actions +=
-              '<button class="btn btn-secondary" type="button" onclick="decideVacation_(\'' +
-              esc(id) +
-              "','rejeitar',this)\">Rejeitar</button>" +
-              '<button class="btn btn-primary" type="button" onclick="decideVacation_(\'' +
-              esc(id) +
-              "','aprovar',this)\">Aprovar</button>";
-          }
-          if (cancellable && (own || isManager())) {
-            actions +=
-              '<button class="btn btn-ghost" type="button" onclick="cancelVacation_(\'' +
-              esc(id) +
-              "',this)\">Cancelar</button>";
-          }
-          return (
-            '<div class="result-item"><strong>' +
-            esc(val(record, "NomeFuncionario") || "Funcionário") +
-            " · " +
-            dateBR(val(record, "DataInicio")) +
-            " a " +
-            dateBR(val(record, "DataFim")) +
-            "</strong><span>" +
-            esc(val(record, "Dias") || 0) +
-            " dias · parcela " +
-            esc(val(record, "Parcela") || 1) +
-            "/" +
-            esc(val(record, "TotalParcelas") || 1) +
-            " · abono " +
-            esc(val(record, "AbonoPecuniario") || 0) +
-            " · " +
-            badge(status) +
-            "</span>" +
-            requestDateBannerHtml_(reqRaw) +
-            '<div class="result-actions">' +
-            actions +
-            "</div></div>"
-          );
-        })
-        .join("") ||
-      "Nenhuma solicitação de férias encontrada.";
+    var activeVacations = arr(state.vacations).filter(function (record) {
+      return !isEmployeeInactiveById_(val(record, "FuncionarioID", "funcionarioId"));
+    });
+    var pendingCount = activeVacations.filter(function (record) {
+      return statusClass(val(record, "Status", "status")) === "pending";
+    }).length;
+    var approvedCount = activeVacations.filter(function (record) {
+      return statusClass(val(record, "Status", "status")) === "approved";
+    }).length;
+    if ($("#vacationPendingMetric"))
+      $("#vacationPendingMetric").textContent = pendingCount;
+    if ($("#vacationApprovedMetric"))
+      $("#vacationApprovedMetric").textContent = approvedCount;
+    if ($("#vacationTotalMetric"))
+      $("#vacationTotalMetric").textContent = activeVacations.length;
+
+    if (box) {
+      var statusFilter = String($("#vacationStatusFilter")?.value || "").trim();
+      var filtered = statusFilter
+        ? activeVacations.filter(function (record) {
+            return String(val(record, "Status", "status") || "") === statusFilter;
+          })
+        : activeVacations;
+      box.classList.toggle("empty-state", !filtered.length);
+      box.innerHTML =
+        filtered
+          .map(function (record) {
+            return buildVacationCardHtml_(record, currentEmployeeId);
+          })
+          .join("") ||
+        "Nenhuma solicitação de férias encontrada.";
+    }
+    if (pendingBox) {
+      var pendingRows = activeVacations.filter(function (record) {
+        return isManager()
+          ? statusClass(val(record, "Status", "status")) === "pending"
+          : true;
+      });
+      pendingBox.innerHTML =
+        pendingRows
+          .map(function (record) {
+            return buildVacationCardHtml_(record, currentEmployeeId);
+          })
+          .join("") ||
+        '<div class="panel pending-empty-state"><span>✓</span><strong>' +
+          (isManager()
+            ? "Nenhum pedido de férias aguardando decisão"
+            : "Você ainda não possui pedidos de férias") +
+          "</strong><p>" +
+          (isManager()
+            ? "Use o botão acima para programar férias ou acompanhar o histórico."
+            : "Use o botão acima para solicitar suas férias.") +
+          "</p></div>";
+    }
   }
   async function decideVacation_(id, decision, button) {
     var observation = "";
@@ -13179,7 +13440,7 @@
 
     const emps = arr(state.employees || []);
     const count = emps.filter(function (e) {
-      if (val(e, "Status", "Ativo", "status") === "Inativo") return false;
+      if (!isEmployeeActive_(e) || isOnboardingOnlyPending_(e)) return false;
       const num = String(val(e, "WhatsApp", "Telefone", "Celular", "whatsApp", "telefone", "whatsapp") || "").replace(/\D/g, "");
       if (num.length < 10) return false;
       if (lojaId && lojaId !== "TODAS" && String(val(e, "LojaID", "lojaId", "Loja", "loja")) !== String(lojaId)) return false;
@@ -14101,7 +14362,9 @@
 
     const optgroup = $("#takeatMappingEmployeeOptgroup");
     if (optgroup) {
-      const sorted = [...(state.employees || [])].sort((a, b) =>
+      const sorted = [...(state.employees || [])]
+        .filter((emp) => isEmployeeActive_(emp) && !isOnboardingOnlyPending_(emp))
+        .sort((a, b) =>
         (a.Nome || "").localeCompare(b.Nome || ""),
       );
       optgroup.innerHTML = sorted

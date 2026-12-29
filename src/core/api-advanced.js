@@ -1212,6 +1212,7 @@ export function createAdvancedHandlers() {
       const employee = await employeeById(
         payload.FuncionarioID || profile.FuncionarioID,
       );
+      assert(employee && asBoolean(employee.Ativo), "Funcionário não encontrado ou inativo.");
       scopeRecord(profile, employee);
       const days = dateRange(payload.DataInicio, payload.DataFim).length;
       assert(days > 0 && days <= 30, "O período deve ter entre 1 e 30 dias.");
@@ -1233,15 +1234,22 @@ export function createAdvancedHandlers() {
         DataSolicitacao: nowIso(),
         Observacoes: String(payload.Observacoes || ""),
       });
+      await audit("Solicitar férias", "Ferias", saved.FeriasID, {
+        after: saved,
+        employeeId: employee.FuncionarioID,
+        employeeName: employee.Nome,
+        LojaID: employee.LojaID,
+      });
       return success(saved, "Solicitação de férias enviada.");
     },
 
     async listarSolicitacoesFerias(args) {
       dropClientToken(args);
-      const rows = await runtime.list("Ferias");
+      const profile = await runtime.requireProfile();
+      const rows = await runtime.list("Ferias", { profile });
       return success(
         rows.sort((a, b) =>
-          String(b.DataSolicitacao).localeCompare(String(a.DataSolicitacao)),
+          String(b.DataSolicitacao || "").localeCompare(String(a.DataSolicitacao || "")),
         ),
       );
     },
@@ -1265,6 +1273,14 @@ export function createAdvancedHandlers() {
         DataAprovacao: nowIso(),
         ObservacaoDecisao: String(observation || ""),
       });
+      await audit(approved ? "Aprovar férias" : "Rejeitar férias", "Ferias", id, {
+        before: current,
+        after: saved,
+        employeeId: current.FuncionarioID,
+        employeeName: current.NomeFuncionario,
+        LojaID: current.LojaID,
+        justificativa: String(observation || ""),
+      });
       return success(saved, approved ? "Férias aprovadas." : "Férias rejeitadas.");
     },
 
@@ -1286,6 +1302,14 @@ export function createAdvancedHandlers() {
         CanceladoPor: profile.Email,
         DataCancelamento: nowIso(),
         ObservacaoDecisao: String(reason || ""),
+      });
+      await audit("Cancelar férias", "Ferias", id, {
+        before: current,
+        after: saved,
+        employeeId: current.FuncionarioID,
+        employeeName: current.NomeFuncionario,
+        LojaID: current.LojaID,
+        justificativa: String(reason || ""),
       });
       return success(saved, "Solicitação cancelada.");
     },

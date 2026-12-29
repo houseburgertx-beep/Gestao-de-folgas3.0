@@ -7858,7 +7858,7 @@
   }
   .pending-summary-grid {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 12px;
     margin: -2px 0 16px;
   }
@@ -8304,6 +8304,9 @@
   .vacation-inline-tool {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+  .vacation-panel-form {
+    padding: 0;
+  }
   .vacation-inline-tool .vacation-wide,
   .vacation-inline-tool .vacation-actions {
     grid-column: 1 / -1;
@@ -8312,6 +8315,53 @@
     display: flex;
     flex-wrap: wrap;
     gap: 9px;
+  }
+  .vacation-days-preview {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    color: var(--primary);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .vacation-days-preview.is-invalid {
+    background: rgba(239, 68, 68, 0.12);
+    color: #b91c1c;
+  }
+  .vacation-card-grid:not(.empty-state) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 12px;
+  }
+  .pending-summary-card.is-vacations .pending-summary-icon,
+  .pending-category-icon.vacations {
+    background: rgba(139, 92, 246, 0.12);
+    color: #6d28d9;
+  }
+  .inactive-toggle-btn[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 42%, var(--line));
+    color: var(--primary);
+    font-weight: 700;
+  }
+  .audit-datetime-cell {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .audit-datetime-cell .audit-time-sub {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--brand-solid, var(--primary));
+    margin-top: 2px;
+  }
+  @media (max-width: 720px) {
+    .vacation-inline-tool {
+      grid-template-columns: 1fr;
+    }
   }
   @media (max-width: 1120px) {
     .pending-summary-grid {

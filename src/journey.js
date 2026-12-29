@@ -42,6 +42,7 @@ function stores() {
   if (id && (!unique.has(id) || !storeName(unique.get(id)))) unique.set(id,s);
  }
  for (const p of list(data.employees)) {
+  if (p.Ativo !== undefined && !active(p.Ativo)) continue;
   const id = String(p.LojaID || p.lojaId || '').trim();
   const name = String(p.NomeLoja || p.nomeLoja || '').trim();
   if (id && !unique.has(id)) {
@@ -55,7 +56,13 @@ function uniquePeople(people) {
  const seen=new Set();
  return people.filter(p=>{const id=String(p.FuncionarioID || p.funcionarioId || '');if(!id)return true;if(seen.has(id))return false;seen.add(id);return true;});
 }
-function rows() { return data.manager ? uniquePeople(list(data.presence?.presence)).filter(p => !unit || String(p.LojaID) === unit) : []; }
+function isInactiveEmployeeId(id) {
+ const key = String(id || '');
+ if (!key) return false;
+ const emp = list(data.employees).find(p => String(p.FuncionarioID || p.funcionarioId || '') === key);
+ return Boolean(emp && emp.Ativo !== undefined && !active(emp.Ativo));
+}
+function rows() { return data.manager ? uniquePeople(list(data.presence?.presence)).filter(p => (p.Ativo === undefined || active(p.Ativo)) && !isInactiveEmployeeId(p.FuncionarioID) && (!unit || String(p.LojaID) === unit)) : []; }
 function delay(p) {
  const expected=String(p.horarioEscala || '').match(/(\d{2}):(\d{2})/), actual=String(p.entryTime || '').match(/^(\d{2}):(\d{2})/);
  if(!expected || !actual) return 0;
@@ -86,7 +93,10 @@ const reqDateLabel = raw => {
  return Number.isNaN(dt.getTime()) ? '' : dt.toLocaleDateString('pt-BR', { timeZone: 'America/Bahia', day: '2-digit', month: '2-digit', year: 'numeric' });
 };
 const norm = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-const scoped = items => list(items).filter(x => data.manager ? (!unit || String(x.LojaID || list(data.employees).find(p=>String(p.FuncionarioID)===String(x.FuncionarioID))?.LojaID || '') === unit) : String(x.FuncionarioID) === ownId());
+const scoped = items => list(items).filter(x => {
+ if (isInactiveEmployeeId(x.FuncionarioID || x.funcionarioId)) return false;
+ return data.manager ? (!unit || String(x.LojaID || list(data.employees).find(p=>String(p.FuncionarioID)===String(x.FuncionarioID))?.LojaID || '') === unit) : String(x.FuncionarioID) === ownId();
+});
 const approved = x => ['aprovada','concluida'].includes(norm(x.Status));
 function emptyState(text, detail='') { return `<div class="w-empty"><span aria-hidden="true">◇</span><strong>${esc(text)}</strong>${detail?`<p>${esc(detail)}</p>`:''}</div>`; }
 function leaveItems(items, manager=false) {
@@ -302,7 +312,7 @@ function personal() {
  ${d?.nextAction ? `<button class="btn btn-primary j-wide${isExitAction?' btn-punch-exit':''}" data-j-punch="${esc(d.nextAction)}" aria-label="Bater ponto: ${esc(nextLabel)}"><span>Bater ponto · ${esc(nextLabel)}</span> <span aria-hidden="true">◉</span></button>` : `<button class="btn btn-primary j-wide" data-view-target="timeclock"><span>${d?.loadError ? 'Tentar carregar meu ponto' : 'Conferir meus registros'}</span> <span aria-hidden="true">↗</span></button>`}
  ${today?.incompleto?'<p class="w-footnote">Há marcações para conferir. Abra o ponto e solicite a correção.</p>':''}</article>
  ${renderOperationalNoticeCard()}
- <article class="j-card w-wallet"><div class="j-card-top"><div><span class="eyebrow">MEUS DIREITOS E SALDOS</span><h3>Folgas e horas</h3></div><span class="w-fixed-off-badge">${fixedDays.includes(' e ') ? 'Folgas:' : 'Folga:'} <strong>${esc(fixedDays || 'Não cadastrada')}</strong></span></div><div class="w-wallet-values"><div class="w-wallet-tile" data-view-target="timeoff" role="button" tabindex="0"><div class="w-wallet-tile-head"><span>Folgas extras disponíveis</span><button type="button" class="leave-balance-eye-btn" data-j-leave-balance-info="${esc(ownId())}" title="Ver origem de cada folga extra" aria-label="Ver origem das minhas folgas extras"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></div><strong>${data.coreReady?esc(me.SaldoFolgas ?? '—'):'—'}</strong><small>Ver minhas folgas ↗</small></div><button data-view-target="timeclock"${isDebit?' class="is-debit"':isCredit?' class="is-credit"':''}><span>Banco de horas</span><strong class="${balanceClass}">${esc(balance || '—')}</strong><small>${mineBalance?.desde?'Desde '+esc(dateLabel(mineBalance.desde)):'Abra o ponto para conferir o período'} ↗</small></button></div><div class="w-actions"><button class="btn btn-secondary" data-j-request-leave>Pedir folga</button><button class="btn btn-secondary" data-j-medical-leave>Enviar atestado</button><button class="btn btn-secondary" data-j-request-vale>Pedir vale</button></div></article>
+ <article class="j-card w-wallet"><div class="j-card-top"><div><span class="eyebrow">MEUS DIREITOS E SALDOS</span><h3>Folgas e horas</h3></div><span class="w-fixed-off-badge">${fixedDays.includes(' e ') ? 'Folgas:' : 'Folga:'} <strong>${esc(fixedDays || 'Não cadastrada')}</strong></span></div><div class="w-wallet-values"><div class="w-wallet-tile" data-view-target="timeoff" role="button" tabindex="0"><div class="w-wallet-tile-head"><span>Folgas extras disponíveis</span><button type="button" class="leave-balance-eye-btn" data-j-leave-balance-info="${esc(ownId())}" title="Ver origem de cada folga extra" aria-label="Ver origem das minhas folgas extras"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></div><strong>${data.coreReady?esc(me.SaldoFolgas ?? '—'):'—'}</strong><small>Ver minhas folgas ↗</small></div><button data-view-target="timeclock"${isDebit?' class="is-debit"':isCredit?' class="is-credit"':''}><span>Banco de horas</span><strong class="${balanceClass}">${esc(balance || '—')}</strong><small>${mineBalance?.desde?'Desde '+esc(dateLabel(mineBalance.desde)):'Abra o ponto para conferir o período'} ↗</small></button></div><div class="w-actions"><button class="btn btn-secondary" data-j-request-leave>Pedir folga</button><button class="btn btn-secondary" data-view-target="vacations">Pedir férias</button><button class="btn btn-secondary" data-j-medical-leave>Enviar atestado</button><button class="btn btn-secondary" data-j-request-vale>Pedir vale</button></div></article>
  <article class="j-card w-myrequests"><div class="j-card-top"><div><span class="eyebrow">ACOMPANHAMENTO</span><h3>Meus pedidos</h3></div><button class="btn btn-ghost" data-view-target="pending-center">Ver todos ↗</button></div>${leaveItems(requests.slice(0,4))||emptyState(data.coreReady?'Você ainda não tem pedidos':'Carregando seus pedidos','Peça uma folga e acompanhe a decisão por aqui.')}<div class="w-next-leave"><span>Próxima folga aprovada</span><strong>${coming.length?esc(dateLabel(coming[0].DataInicio)):'Nenhuma agendada'}</strong></div></article>`;
 }
 function teamResults(r) {

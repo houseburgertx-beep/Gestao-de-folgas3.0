@@ -87,6 +87,50 @@ const isOnboardingOnlyPending = (emp) => {
   return Boolean(emp.OnboardingToken || emp.StatusOnboarding);
 };
 
+export const isPortalEmployeeActive = (emp) => {
+  if (!emp) return false;
+  if (emp.Ativo === false) return false;
+  const activeRaw = String(emp.Ativo ?? emp.ativo ?? "").trim().toLowerCase();
+  if (["false", "0", "nao", "não", "inativo", "inactive", "desligado"].includes(activeRaw)) {
+    return false;
+  }
+  const statusRaw = String(emp.Status ?? emp.status ?? "").trim().toLowerCase();
+  if (["inativo", "inactive", "desligado", "demitido"].includes(statusRaw)) {
+    return false;
+  }
+  return true;
+};
+
+export function formatAuditDateTimeBR(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return { date: "—", time: "—", full: "—" };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split("-");
+    const date = `${d}/${m}/${y}`;
+    return { date, time: "—", full: date };
+  }
+  const dt = new Date(s);
+  if (!Number.isFinite(dt.getTime())) {
+    const clean = s.replace("T", " ").slice(0, 19);
+    const [dPart, tPart] = clean.split(" ");
+    return { date: dPart || clean, time: tPart || "—", full: clean };
+  }
+  const date = dt.toLocaleDateString("pt-BR", {
+    timeZone: "America/Bahia",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+  const time = dt.toLocaleTimeString("pt-BR", {
+    timeZone: "America/Bahia",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  return { date, time, full: `${date} às ${time}` };
+}
+
 const isOnboardingReadyForReview = (emp) => {
   if (!isOnboardingOnlyPending(emp)) return false;
   return (
@@ -4123,9 +4167,10 @@ async function loadEmployeesOverviewSummary() {
       const email = String(e.Email || "").trim().toLowerCase();
       const etapa = Number(e.EtapaAdmissao || 1);
       if (email) stageMap[email] = etapa;
-      if (!isOnboardingOnlyPending(e) && e.Ativo !== false) ativos += 1;
-      if (isOnboardingReadyForReview(e) || (!isOnboardingOnlyPending(e) && etapa >= 1 && etapa <= 4 && e.Ativo !== false)) onboarding += 1;
-      if (e.CadastroValidado) validados += 1;
+      const empActive = isPortalEmployeeActive(e);
+      if (!isOnboardingOnlyPending(e) && empActive) ativos += 1;
+      if (isOnboardingReadyForReview(e) || (!isOnboardingOnlyPending(e) && etapa >= 1 && etapa <= 4 && empActive)) onboarding += 1;
+      if (!isOnboardingOnlyPending(e) && empActive && e.CadastroValidado) validados += 1;
     });
     window.__portalEmpStageByEmail = stageMap;
 
@@ -4163,6 +4208,7 @@ function mountSolicitacoesTabsAndVale() {
   tabsBar.setAttribute("data-tabs-group", "solicitacoes");
   tabsBar.innerHTML = `
     <button type="button" class="portal-tab-btn active" data-tab-target="sol-folgas" role="tab" aria-selected="true">Folgas</button>
+    <button type="button" class="portal-tab-btn" data-view-target="vacations" role="tab" aria-selected="false">Férias</button>
     <button type="button" class="portal-tab-btn" data-tab-target="sol-trocas" role="tab" aria-selected="false">Trocas de Turno</button>
     <button type="button" class="portal-tab-btn" data-tab-target="sol-vales" role="tab" aria-selected="false">Vales</button>
   `;
@@ -6276,13 +6322,13 @@ async function loadAuditHistoryTable(overrideFilters = {}) {
 
     auditBody.innerHTML = logs
       .map((l) => {
-        const quando = String(l.Quando || l.DataHora || "").replace("T", " ").slice(0, 19);
+        const dt = formatAuditDateTimeBR(l.Quando || l.DataHora || "");
         const quem = `${l.QuemNome || l.NomeUtilizador || "-"} (${l.EmailUtilizador || "-"})`;
         const onde = `${l.OndeTela || l.Modulo || "-"}${l.ColaboradorAfetadoNome ? ` · Colab: ${l.ColaboradorAfetadoNome}` : ""}`;
-        const oQue =
+        const oQueHtml =
           l.ValorAnterior || l.ValorNovo
-            ? `<strong>${l.CampoAlterado || l.Acao}:</strong> de "${l.ValorAnterior || "vazio"}" para "${l.ValorNovo || "vazio"}" ${l.Justificativa ? `(Motivo: ${l.Justificativa})` : ""}`
-            : l.ResumoAlteracao || l.Mensagem || l.Acao;
+            ? `<strong>${escapeHtml(l.CampoAlterado || l.Acao || "-")}:</strong> de "${escapeHtml(l.ValorAnterior || "vazio")}" para "${escapeHtml(l.ValorNovo || "vazio")}"${l.Justificativa ? ` (Motivo: ${escapeHtml(l.Justificativa)})` : ""}`
+            : escapeHtml(l.ResumoAlteracao || l.Mensagem || l.Acao || "-");
         const origem = `${l.OrigemIP || "Sessão"} | ${String(l.OrigemDispositivo || "").slice(0, 48)}`;
         const acaoLower = String(l.Acao || "").toLowerCase();
         const acaoCls =
@@ -6293,12 +6339,12 @@ async function loadAuditHistoryTable(overrideFilters = {}) {
               : "portal-pill--blue";
         return `
           <tr>
-            <td style="font-variant-numeric:tabular-nums; white-space:nowrap;">${quando}</td>
-            <td>${quem}</td>
-            <td><span class="portal-pill ${acaoCls}">${l.Acao}</span></td>
-            <td>${onde}</td>
-            <td>${oQue}</td>
-            <td><small style="color:var(--muted);">${origem}</small></td>
+            <td class="audit-datetime-cell" title="${escapeHtml(dt.full)}"><strong>${escapeHtml(dt.date)}</strong><span class="audit-time-sub">${escapeHtml(dt.time)}</span></td>
+            <td>${escapeHtml(quem)}</td>
+            <td><span class="portal-pill ${acaoCls}">${escapeHtml(l.Acao || "-")}</span></td>
+            <td>${escapeHtml(onde)}</td>
+            <td>${oQueHtml}</td>
+            <td><small style="color:var(--muted);">${escapeHtml(origem)}</small></td>
           </tr>
         `;
       })
@@ -6306,6 +6352,10 @@ async function loadAuditHistoryTable(overrideFilters = {}) {
   } catch {
     // Silencioso para perfis não-diretoria
   }
+}
+
+if (typeof window !== "undefined") {
+  window.loadPortalAuditHistory = loadAuditHistoryTable;
 }
 
 async function syncStoreAndEmployeeDropdowns() {
@@ -6322,16 +6372,27 @@ async function syncStoreAndEmployeeDropdowns() {
       const val = sel.value;
       sel.innerHTML =
         `<option value="">Todas as unidades</option>` +
-        stores.map((s) => `<option value="${s.LojaID}">${s.NomeLoja || s.LojaID}</option>`).join("");
+        stores.map((s) => `<option value="${escapeHtml(s.LojaID)}">${escapeHtml(s.NomeLoja || s.LojaID)}</option>`).join("");
       if (val) sel.value = val;
     }
 
     const empAuditSelect = document.getElementById("auditEmployeeFilter");
     if (empAuditSelect && employees.length) {
       const val = empAuditSelect.value;
+      const activeEmps = employees
+        .filter((e) => !isOnboardingOnlyPending(e) && isPortalEmployeeActive(e))
+        .sort((a, b) => String(a.Nome || "").localeCompare(String(b.Nome || ""), "pt-BR"));
+      const inactiveEmps = employees
+        .filter((e) => !isOnboardingOnlyPending(e) && !isPortalEmployeeActive(e))
+        .sort((a, b) => String(a.Nome || "").localeCompare(String(b.Nome || ""), "pt-BR"));
       empAuditSelect.innerHTML =
         `<option value="">Todos os colaboradores</option>` +
-        employees.map((e) => `<option value="${e.FuncionarioID}">${e.Nome}</option>`).join("");
+        activeEmps.map((e) => `<option value="${escapeHtml(e.FuncionarioID)}">${escapeHtml(e.Nome)}</option>`).join("") +
+        (inactiveEmps.length
+          ? `<optgroup label="Inativos (histórico)">${inactiveEmps
+              .map((e) => `<option value="${escapeHtml(e.FuncionarioID)}">${escapeHtml(e.Nome)} (Inativo)</option>`)
+              .join("")}</optgroup>`
+          : "");
       if (val) empAuditSelect.value = val;
     }
   } catch {
@@ -6476,6 +6537,7 @@ const HR_HUB_GROUPS = [
       { view: "shift-plan", label: "Escala", perm: "" },
       { view: "calendar", label: "Calendário", perm: "permission-manager" },
       { view: "timeoff", label: "Folgas", perm: "" },
+      { view: "vacations", label: "Férias", perm: "" },
     ],
   },
   {
@@ -6867,10 +6929,17 @@ async function loadUnifiedPendingHrItems() {
       isManagerUser ? invokePortal("listarAlertasExperiencia", {}).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
     ]);
 
+    const inactiveEmployeeIds = new Set(
+      employees
+        .filter((e) => !isOnboardingOnlyPending(e) && !isPortalEmployeeActive(e))
+        .map((e) => String(e.FuncionarioID || "")),
+    );
+
     const pendingJust = justificativas.filter((j) => {
       const isMed = String(j.Tipo || "").toLowerCase().includes("atestado");
       const st = String(j.Status || "").toLowerCase();
       if (!isMed || st !== "pendente") return false;
+      if (inactiveEmployeeIds.has(String(j.FuncionarioID || ""))) return false;
       if (!isManagerUser && String(j.FuncionarioID || "") !== myEmpId) return false;
       if (storeId && String(j.LojaID || "") !== String(storeId)) return false;
       return true;
@@ -6883,6 +6952,7 @@ async function loadUnifiedPendingHrItems() {
       const st = String(d.Status || "").toLowerCase();
       const isPending = st.includes("pend") || st.includes("aguard");
       if (!isMed || !isPending) return false;
+      if (inactiveEmployeeIds.has(String(d.FuncionarioID || ""))) return false;
       if (!isManagerUser && String(d.FuncionarioID || "") !== myEmpId) return false;
       if (storeId && String(d.LojaID || "") !== String(storeId)) return false;
       return true;
@@ -7250,7 +7320,7 @@ async function openEmployee360Dossier(employeeId) {
                         (l) => `
                         <div class="emp360-row-card">
                           <div>
-                            <strong>${escapeHtml(l.Acao || "-")} · ${escapeHtml(String(l.Quando || "").replace("T", " ").slice(0, 16))}</strong>
+                            <strong>${escapeHtml(l.Acao || "-")} · ${escapeHtml(formatAuditDateTimeBR(l.Quando || l.DataHora || "").full)}</strong>
                             <small style="display:block; color:var(--muted);">${escapeHtml(l.ResumoAlteracao || l.Mensagem || "-")} (por ${escapeHtml(l.QuemNome || "-")})</small>
                           </div>
                         </div>

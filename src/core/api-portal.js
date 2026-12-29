@@ -134,6 +134,27 @@ const resolvePeriodBounds = (competencia, quinzena = "mensal") => {
 // 1. ARQUITETURA DE PERMISSOES E AUDITORia (HISTORICO DE ALTERACOES)
 // ============================================================================
 
+const toBahiaDateKey = (raw) => {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dt = new Date(s);
+  if (!Number.isFinite(dt.getTime())) return s.slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bahia",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(dt);
+};
+
+const auditTimestampValue = (item) => {
+  const raw = String(item?.Quando || item?.DataHora || "").trim();
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
 async function listarHistoricoAlteracoes(filters = {}) {
   const profile = await requireAdmin();
   const rows = await runtime.list("Auditoria");
@@ -147,7 +168,7 @@ async function listarHistoricoAlteracoes(filters = {}) {
 
   const filtered = rows
     .filter((item) => {
-      const datePart = String(item.Quando || item.DataHora || "").slice(0, 10);
+      const datePart = toBahiaDateKey(item.Quando || item.DataHora || "");
       if (startDate && datePart < startDate) return false;
       if (endDate && datePart > endDate) return false;
       if (storeId && String(item.LojaID || "") !== storeId) return false;
@@ -172,7 +193,11 @@ async function listarHistoricoAlteracoes(filters = {}) {
       }
       return true;
     })
-    .sort((a, b) => String(b.Quando || b.DataHora || "").localeCompare(String(a.Quando || a.DataHora || "")));
+    .sort((a, b) => {
+      const diff = auditTimestampValue(b) - auditTimestampValue(a);
+      if (diff !== 0) return diff;
+      return String(b.Quando || b.DataHora || "").localeCompare(String(a.Quando || a.DataHora || ""));
+    });
 
   return success({
     perfilAcesso: profile.Perfil,

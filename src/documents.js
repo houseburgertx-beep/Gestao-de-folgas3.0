@@ -45,6 +45,19 @@ const empName = (e) => String(e?.Nome || e?.NomeFuncionario || e?.nome || "").tr
 const empId = (e) => String(e?.FuncionarioID || e?.id || e?.Funcionario || "").trim();
 const empStoreId = (e) => String(e?.LojaID || e?.lojaId || e?.Loja || "").trim();
 const empCpf = (e) => String(e?.CPF || e?.cpf || "").trim();
+const isActiveEmployee = (e) => {
+  if (!e) return false;
+  if (e.Ativo === false) return false;
+  const activeRaw = String(e.Ativo ?? e.ativo ?? "").trim().toLowerCase();
+  if (["false", "0", "nao", "não", "inativo", "inactive", "desligado"].includes(activeRaw)) {
+    return false;
+  }
+  const statusRaw = String(e.Status ?? e.status ?? "").trim().toLowerCase();
+  if (["inativo", "inactive", "desligado", "demitido"].includes(statusRaw)) {
+    return false;
+  }
+  return true;
+};
 
 const userFuncId = (u) => String(u?.FuncionarioID || u?.funcionarioId || u?.id || "").trim();
 const userLojaId = (u) => String(u?.LojaID || u?.lojaId || "").trim();
@@ -3986,9 +3999,10 @@ export function openUploadDialog() {
   if (!dialog) return;
 
   const storesList = (state.stores && state.stores.length) ? state.stores : (window.state?.stores || []);
-  const employeesList = (state.employees && state.employees.length) ? state.employees : (window.state?.employees || []);
+  const rawEmployeesList = (state.employees && state.employees.length) ? state.employees : (window.state?.employees || []);
+  const employeesList = rawEmployeesList.filter(isActiveEmployee);
   state.stores = storesList;
-  state.employees = employeesList;
+  state.employees = rawEmployeesList;
 
   const storeOptions = storesList
     .map((s) => {
@@ -4137,7 +4151,7 @@ function setupUploadDialogEvents(dialog) {
   const templateText = $("#docTemplateText");
 
   const storesList = (state.stores && state.stores.length) ? state.stores : (window.state?.stores || []);
-  const employeesList = (state.employees && state.employees.length) ? state.employees : (window.state?.employees || []);
+  const employeesList = ((state.employees && state.employees.length) ? state.employees : (window.state?.employees || [])).filter(isActiveEmployee);
 
   const getEmpOptions = (lojaId) => {
     const list = employeesList.filter(
@@ -4444,7 +4458,7 @@ export function openTemplateDialog() {
   }
 
   const storesList = (state.stores && state.stores.length) ? state.stores : (window.state?.stores || []);
-  const employeesList = (state.employees && state.employees.length) ? state.employees : (window.state?.employees || []);
+  const employeesList = ((state.employees && state.employees.length) ? state.employees : (window.state?.employees || [])).filter(isActiveEmployee);
 
   const storeOptions = storesList
     .map((s) => {
@@ -5352,9 +5366,10 @@ async function handleBatchFileUpload(file) {
 
   try {
     const arrayBuffer = await file.arrayBuffer();
-    const employeesList = (state.employees && state.employees.length) ? state.employees : (window.state?.employees || []);
+    const rawEmployeesList = (state.employees && state.employees.length) ? state.employees : (window.state?.employees || []);
+    const employeesList = rawEmployeesList.filter(isActiveEmployee);
     const storesList = (state.stores && state.stores.length) ? state.stores : (window.state?.stores || []);
-    state.employees = employeesList;
+    state.employees = rawEmployeesList;
     state.stores = storesList;
 
     const parsed = await parseBatchPayrollPdf(arrayBuffer, employeesList, storesList);
@@ -5373,9 +5388,10 @@ export function openBatchConfirmDialog(parsedResult, fileName) {
   const dialog = $("#documentBatchConfirmDialog");
   if (!dialog) return;
 
-  const employeesList = [...((state.employees && state.employees.length) ? state.employees : (window.state?.employees || []))];
+  const rawEmployeesList = [...((state.employees && state.employees.length) ? state.employees : (window.state?.employees || []))];
+  const employeesList = rawEmployeesList.filter(isActiveEmployee);
   employeesList.sort((a, b) => (empName(a) || "").localeCompare(empName(b) || "", "pt-BR"));
-  state.employees = employeesList;
+  state.employees = rawEmployeesList;
 
   const storesList = (state.stores && state.stores.length) ? state.stores : (window.state?.stores || []);
   state.stores = storesList;

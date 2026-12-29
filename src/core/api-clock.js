@@ -2952,7 +2952,8 @@ export function createClockHandlers() {
         runtime.list("JornadasPonto", { profile }),
       ]);
       const allowedEmployees = employees.filter((e) =>
-        isAdmin(profile) ? true : String(e.LojaID || "") === String(profile.LojaID || ""),
+        asBoolean(e.Ativo) &&
+        (isAdmin(profile) ? true : String(e.LojaID || "") === String(profile.LojaID || "")),
       );
       const incomplete = findIncompletePunches(
         records,
