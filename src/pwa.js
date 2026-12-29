@@ -1,4 +1,4 @@
-const SERVICE_WORKER_VERSION = "6.19.2";
+const SERVICE_WORKER_VERSION = "6.19.3";
 
 let registrationPromise;
 let reloadPending = false;

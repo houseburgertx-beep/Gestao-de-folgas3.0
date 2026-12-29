@@ -1656,79 +1656,154 @@ export async function renderPdfToContainer(containerEl, base64Pdf, blobUrl = "")
 let signingDialogVersion = 0;
 
 /**
- * Monta o bloco reutilizável de autenticação OTP (WhatsApp ou E-mail cadastrado no RH).
+ * Monta o bloco reutilizável de autenticação OTP (WhatsApp ou E-mail cadastrado no RH)
+ * com 6 caixas individuais de dígito, auto-preenchimento iOS/Android e animação de confirmação.
  */
 function buildOtpSectionHtml(channels = [], prefix = "docOtp", { workerUnavailable = false } = {}) {
   const wa = channels.find((c) => c.channel === "whatsapp" && c.available);
   const email = channels.find((c) => c.channel === "email" && c.available);
-  const anyAvailable = Boolean(wa || email || workerUnavailable);
-  const defaultChannel = wa ? "whatsapp" : email ? "email" : "whatsapp";
-  const channelOptions = [];
-  if (wa) {
-    channelOptions.push(
-      `<option value="whatsapp">WhatsApp cadastrado no RH (${esc(wa.destinationMasked)})</option>`,
-    );
-  }
-  if (email) {
-    channelOptions.push(
-      `<option value="email">E-mail cadastrado no RH (${esc(email.destinationMasked)})</option>`,
-    );
-  }
-  if (!channelOptions.length) {
-    channelOptions.push(
-      `<option value="whatsapp">${workerUnavailable ? "WhatsApp cadastrado no RH (tentar enviar)" : "WhatsApp cadastrado no RH (não localizado)"}</option>`,
-    );
-  }
+  const availableList = [
+    ...(wa ? [{ value: "whatsapp", label: "WhatsApp", title: "WhatsApp cadastrado no RH", destination: wa.destinationMasked }] : []),
+    ...(email ? [{ value: "email", label: "E-mail", title: "E-mail cadastrado no RH", destination: email.destinationMasked }] : []),
+  ];
+  const anyAvailable = Boolean(availableList.length || workerUnavailable);
+  const defaultChannel = availableList[0]?.value || "whatsapp";
+  const defaultTitle = availableList[0]?.title || "WhatsApp cadastrado no RH";
+  const defaultDestination = availableList[0]?.destination || (workerUnavailable ? "Tentar envio ao contato do RH" : "Telefone não localizado no RH");
+  const sendBtnLabel = defaultChannel === "email" ? "Enviar código por E-mail" : "Enviar código no WhatsApp";
+
+  const waIconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`;
+  const mailIconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`;
+  const shieldIconSvg = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+  const sendIconSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`;
+
+  const channelSwitcherHtml = availableList.length > 1
+    ? `
+      <div class="doc-otp-segmented" role="tablist" aria-label="Canal de verificação">
+        ${availableList
+          .map(
+            (ch, idx) => `
+          <button
+            type="button"
+            class="doc-otp-seg-btn ${idx === 0 ? "active" : ""}"
+            data-otp-channel-opt="${esc(ch.value)}"
+            data-otp-channel-title="${esc(ch.title)}"
+            data-otp-channel-dest="${esc(ch.destination)}"
+            aria-selected="${idx === 0 ? "true" : "false"}"
+          >
+            ${ch.value === "email" ? mailIconSvg : waIconSvg}
+            <span>${esc(ch.label)}</span>
+          </button>`,
+          )
+          .join("")}
+      </div>
+    `
+    : "";
 
   const warningHtml = workerUnavailable
-    ? `<p class="doc-otp-warning">A conexão inicial com o servidor de autenticação oscilou. Toque em "Enviar código" para tentar novamente.</p>`
+    ? `<p class="doc-otp-warning">A conexão inicial oscilou. Toque no botão abaixo para enviar o código novamente.</p>`
     : !anyAvailable
-      ? `<p class="doc-otp-warning">Nenhum telefone WhatsApp válido foi encontrado no seu cadastro do RH. Solicite à gerência a atualização do seu número para receber o código.</p>`
+      ? `<p class="doc-otp-warning">Nenhum telefone WhatsApp válido foi encontrado no seu cadastro do RH. Solicite à gerência a atualização do seu número.</p>`
       : "";
 
+  const digitCellsHtml = Array.from({ length: 6 }, (_, i) => `
+    <input
+      type="text"
+      class="doc-otp-digit"
+      data-otp-digit="${i}"
+      inputmode="numeric"
+      pattern="[0-9]*"
+      maxlength="${i === 0 ? "6" : "1"}"
+      ${i === 0 ? 'autocomplete="one-time-code"' : 'autocomplete="off"'}
+      aria-label="Dígito ${i + 1} de 6"
+    />
+    ${i === 2 ? '<span class="doc-otp-digit-sep" aria-hidden="true"></span>' : ""}
+  `).join("");
+
   return `
-    <div id="${prefix}Section" class="doc-otp-box">
+    <div id="${prefix}Section" class="doc-otp-box" data-otp-state="idle">
       <div class="doc-otp-head">
-        <div>
-          <span class="doc-otp-eyebrow">AUTENTICAÇÃO EM 2 ETAPAS (MP 2.200-2/2001)</span>
-          <strong>Confirmar identidade com código de uso único</strong>
+        <div class="doc-otp-head-left">
+          <div class="doc-otp-shield" aria-hidden="true">${shieldIconSvg}</div>
+          <div class="doc-otp-head-text">
+            <strong>Verificação de Identidade</strong>
+            <span class="doc-otp-eyebrow">Código único · MP 2.200-2/2001</span>
+          </div>
         </div>
         <span id="${prefix}Badge" class="doc-otp-badge pending">Pendente</span>
       </div>
+
       ${warningHtml}
-      <div class="doc-otp-controls">
-        <label class="doc-otp-channel-label">
-          Canal cadastrado no RH
-          <select id="${prefix}Channel" class="doc-otp-select" ${channelOptions.length <= 1 ? "" : ""}>
-            ${channelOptions.join("")}
-          </select>
-        </label>
-        <button type="button" id="${prefix}SendBtn" class="btn btn-secondary doc-otp-send-btn" data-default-channel="${esc(defaultChannel)}" ${!anyAvailable ? "disabled" : ""}>
-          Enviar código
+
+      <div id="${prefix}RequestPane" class="doc-otp-request-pane">
+        ${channelSwitcherHtml}
+        <input type="hidden" id="${prefix}Channel" value="${esc(defaultChannel)}" />
+        <div class="doc-otp-dest-card">
+          <div id="${prefix}DestIcon" class="doc-otp-dest-icon ${defaultChannel === "email" ? "is-email" : "is-wa"}" aria-hidden="true">
+            ${defaultChannel === "email" ? mailIconSvg : waIconSvg}
+          </div>
+          <div class="doc-otp-dest-info">
+            <span id="${prefix}DestTitle" class="doc-otp-dest-label">${esc(defaultTitle)}</span>
+            <strong id="${prefix}DestValue" class="doc-otp-dest-value">${esc(defaultDestination)}</strong>
+          </div>
+        </div>
+        <button type="button" id="${prefix}SendBtn" class="doc-otp-send-btn" data-default-channel="${esc(defaultChannel)}" ${!anyAvailable ? "disabled" : ""}>
+          <span class="doc-otp-btn-icon" aria-hidden="true">${sendIconSvg}</span>
+          <span class="doc-otp-btn-label">${esc(sendBtnLabel)}</span>
         </button>
       </div>
+
       <div id="${prefix}VerifyRow" class="doc-otp-verify-row hidden">
-        <input
-          type="text"
-          id="${prefix}CodeInput"
-          class="doc-otp-input"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          maxlength="6"
-          placeholder="000000"
-          aria-label="Código numérico de 6 dígitos"
-        />
-        <button type="button" id="${prefix}VerifyBtn" class="btn btn-primary doc-otp-verify-btn">
-          Validar código
+        <div class="doc-otp-verify-header">
+          <span id="${prefix}SentHint" class="doc-otp-sent-hint">Digite o código de 6 dígitos enviado para seu contato do RH</span>
+        </div>
+        <input type="hidden" id="${prefix}CodeInput" value="" />
+        <div id="${prefix}DigitsWrap" class="doc-otp-digits" role="group" aria-label="Código numérico de 6 dígitos">
+          ${digitCellsHtml}
+        </div>
+        <button type="button" id="${prefix}VerifyBtn" class="doc-otp-verify-btn" disabled>
+          <span class="doc-otp-verify-label">Confirmar código</span>
         </button>
+        <div class="doc-otp-resend-bar">
+          <span class="doc-otp-resend-caption">Não recebeu o código?</span>
+          <button type="button" id="${prefix}ResendBtn" class="doc-otp-resend-link" disabled>
+            Reenviar em 45s
+          </button>
+        </div>
       </div>
+
+      <div id="${prefix}SuccessCard" class="doc-otp-success-card hidden" aria-live="polite">
+        <div class="doc-otp-success-emblem" aria-hidden="true">
+          <span class="doc-otp-success-pulse"></span>
+          <svg class="doc-otp-success-burst" viewBox="0 0 64 64" fill="none">
+            <line x1="32" y1="3" x2="32" y2="9" />
+            <line x1="32" y1="55" x2="32" y2="61" />
+            <line x1="3" y1="32" x2="9" y2="32" />
+            <line x1="55" y1="32" x2="61" y2="32" />
+            <line x1="11.5" y1="11.5" x2="15.8" y2="15.8" />
+            <line x1="48.2" y1="48.2" x2="52.5" y2="52.5" />
+            <line x1="52.5" y1="11.5" x2="48.2" y2="15.8" />
+            <line x1="15.8" y1="48.2" x2="11.5" y2="52.5" />
+          </svg>
+          <div class="doc-otp-success-circle">
+            <svg class="doc-otp-success-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          </div>
+        </div>
+        <div class="doc-otp-success-copy">
+          <strong class="doc-otp-success-title">Código confirmado</strong>
+          <span id="${prefix}SuccessMeta" class="doc-otp-success-meta">Identidade validada com segurança</span>
+        </div>
+      </div>
+
       <p id="${prefix}StatusMsg" class="doc-otp-status"></p>
     </div>
   `;
 }
 
 /**
- * Conecta os eventos do fluxo OTP (solicitação + cooldown + validação) a um modal.
+ * Conecta os eventos do fluxo OTP (solicitação + 6 caixas de dígito + auto-validação + animação de sucesso).
  */
 function bindOtpWidget({
   root,
@@ -1737,11 +1812,22 @@ function bindOtpWidget({
   docTitle,
   onVerified,
 }) {
+  const section = $(`#${prefix}Section`, root);
+  const requestPane = $(`#${prefix}RequestPane`, root);
   const sendBtn = $(`#${prefix}SendBtn`, root);
-  const channelSelect = $(`#${prefix}Channel`, root);
+  const resendBtn = $(`#${prefix}ResendBtn`, root);
+  const channelInput = $(`#${prefix}Channel`, root);
+  const destTitle = $(`#${prefix}DestTitle`, root);
+  const destValue = $(`#${prefix}DestValue`, root);
+  const destIcon = $(`#${prefix}DestIcon`, root);
   const verifyRow = $(`#${prefix}VerifyRow`, root);
+  const sentHint = $(`#${prefix}SentHint`, root);
   const codeInput = $(`#${prefix}CodeInput`, root);
+  const digitsWrap = $(`#${prefix}DigitsWrap`, root);
+  const digitInputs = Array.from(root?.querySelectorAll?.(`#${prefix}DigitsWrap .doc-otp-digit`) || []);
   const verifyBtn = $(`#${prefix}VerifyBtn`, root);
+  const successCard = $(`#${prefix}SuccessCard`, root);
+  const successMeta = $(`#${prefix}SuccessMeta`, root);
   const statusMsg = $(`#${prefix}StatusMsg`, root);
   const badge = $(`#${prefix}Badge`, root);
 
@@ -1759,52 +1845,151 @@ function bindOtpWidget({
 
   let cooldownTimer = null;
   let cooldownLeft = 0;
+  let verifying = false;
+  let requesting = false;
+  let autoVerifyTimer = null;
+  let successMorphTimer = null;
 
   const stopTimer = () => {
     if (cooldownTimer) {
       clearInterval(cooldownTimer);
       cooldownTimer = null;
     }
-  };
-
-  const startCooldown = (seconds) => {
-    stopTimer();
-    cooldownLeft = Math.max(1, Number(seconds || 45));
-    const renderBtn = () => {
-      if (!sendBtn) return;
-      if (otpState.verified) {
-        sendBtn.disabled = true;
-        sendBtn.textContent = "Validado";
-        return;
-      }
-      if (cooldownLeft > 0) {
-        sendBtn.disabled = true;
-        sendBtn.textContent = `Reenviar (${cooldownLeft}s)`;
-      } else {
-        sendBtn.disabled = false;
-        sendBtn.textContent = "Reenviar código";
-        stopTimer();
-      }
-    };
-    renderBtn();
-    cooldownTimer = setInterval(() => {
-      cooldownLeft -= 1;
-      renderBtn();
-    }, 1000);
+    if (autoVerifyTimer) {
+      clearTimeout(autoVerifyTimer);
+      autoVerifyTimer = null;
+    }
+    if (successMorphTimer) {
+      clearTimeout(successMorphTimer);
+      successMorphTimer = null;
+    }
   };
 
   const setStatus = (msg, tone = "neutral") => {
     if (!statusMsg) return;
     statusMsg.textContent = msg;
     statusMsg.dataset.tone = tone;
+    statusMsg.classList.toggle("is-empty", !msg);
   };
 
-  sendBtn?.addEventListener("click", async () => {
-    if (otpState.verified) return;
-    const channel = channelSelect?.value || "whatsapp";
-    sendBtn.disabled = true;
-    sendBtn.textContent = "Enviando...";
-    setStatus("Enviando código de 6 dígitos para seu contato cadastrado no RH...", "neutral");
+  const getCombinedCode = () => {
+    if (digitInputs.length === 6) {
+      return digitInputs.map((el) => String(el.value || "").replace(/\D/g, "").slice(0, 1)).join("");
+    }
+    return String(codeInput?.value || "").replace(/\D/g, "").slice(0, 6);
+  };
+
+  const syncDigitsState = () => {
+    const code = getCombinedCode();
+    if (codeInput) codeInput.value = code;
+    digitInputs.forEach((el) => {
+      el.classList.toggle("is-filled", Boolean(el.value));
+    });
+    if (verifyBtn && !verifying && !otpState.verified) {
+      verifyBtn.disabled = code.length !== 6;
+    }
+    return code;
+  };
+
+  const clearErrorState = () => {
+    digitsWrap?.classList.remove("is-error");
+  };
+
+  const triggerErrorShake = () => {
+    if (!digitsWrap) return;
+    digitsWrap.classList.remove("is-error");
+    void digitsWrap.offsetWidth;
+    digitsWrap.classList.add("is-error");
+    setTimeout(() => {
+      digitInputs.forEach((el) => {
+        el.value = "";
+        el.classList.remove("is-filled");
+      });
+      syncDigitsState();
+      digitInputs[0]?.focus();
+    }, 460);
+  };
+
+  const renderResendState = () => {
+    if (!resendBtn) return;
+    if (otpState.verified) {
+      resendBtn.disabled = true;
+      return;
+    }
+    if (cooldownLeft > 0) {
+      resendBtn.disabled = true;
+      resendBtn.textContent = `Reenviar em ${cooldownLeft}s`;
+    } else {
+      resendBtn.disabled = false;
+      resendBtn.textContent = "Reenviar código";
+    }
+  };
+
+  const startCooldown = (seconds) => {
+    if (cooldownTimer) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+    }
+    cooldownLeft = Math.max(1, Number(seconds || 45));
+    renderResendState();
+    cooldownTimer = setInterval(() => {
+      cooldownLeft -= 1;
+      if (cooldownLeft <= 0) {
+        cooldownLeft = 0;
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+      renderResendState();
+    }, 1000);
+  };
+
+  // Alternador de canal (quando WhatsApp e E-mail estão ambos disponíveis)
+  const segButtons = Array.from(root?.querySelectorAll?.(`#${prefix}RequestPane .doc-otp-seg-btn`) || []);
+  segButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (otpState.verified || requesting) return;
+      const val = btn.getAttribute("data-otp-channel-opt") || "whatsapp";
+      const title = btn.getAttribute("data-otp-channel-title") || "";
+      const dest = btn.getAttribute("data-otp-channel-dest") || "";
+      segButtons.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (channelInput) channelInput.value = val;
+      if (destTitle && title) destTitle.textContent = title;
+      if (destValue && dest) destValue.textContent = dest;
+      if (destIcon) {
+        destIcon.classList.toggle("is-email", val === "email");
+        destIcon.classList.toggle("is-wa", val !== "email");
+        destIcon.innerHTML = val === "email"
+          ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`
+          : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`;
+      }
+      const sendLabel = sendBtn?.querySelector(".doc-otp-btn-label");
+      if (sendLabel) {
+        sendLabel.textContent = val === "email" ? "Enviar código por E-mail" : "Enviar código no WhatsApp";
+      }
+    });
+  });
+
+  const handleRequestOtp = async (isResend = false) => {
+    if (otpState.verified || requesting) return;
+    const channel = channelInput?.value || "whatsapp";
+    requesting = true;
+    clearErrorState();
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.classList.add("is-loading");
+      const lbl = sendBtn.querySelector(".doc-otp-btn-label");
+      if (lbl) lbl.textContent = "Enviando código...";
+    }
+    if (resendBtn) {
+      resendBtn.disabled = true;
+      if (isResend) resendBtn.textContent = "Reenviando...";
+    }
+    setStatus("Enviando código de 6 dígitos...", "neutral");
+
     try {
       const res = await requestWorker(
         "/documents/otp/request",
@@ -1814,41 +1999,70 @@ function bindOtpWidget({
       otpState.otpId = res.otpId;
       otpState.channel = res.channel;
       otpState.destinationMasked = res.destinationMasked;
-      verifyRow?.classList.remove("hidden");
-      if (codeInput) {
-        codeInput.value = "";
-        codeInput.focus();
+
+      const chanLabel = res.channel === "email" ? "E-mail" : "WhatsApp";
+      if (section) section.dataset.otpState = "sent";
+      if (badge) {
+        badge.textContent = "Código enviado";
+        badge.classList.remove("pending", "verified");
+        badge.classList.add("sent");
       }
-      setStatus(
-        `Código enviado via ${res.channel === "email" ? "E-mail" : "WhatsApp"} (${res.destinationMasked}). Válido por 10 minutos.`,
-        "info",
-      );
+      requestPane?.classList.add("hidden");
+      verifyRow?.classList.remove("hidden");
+      if (sentHint) {
+        sentHint.innerHTML = `Digite os 6 dígitos enviados via <strong>${esc(chanLabel)}</strong> (${esc(res.destinationMasked)})`;
+      }
+      digitInputs.forEach((el) => {
+        el.value = "";
+        el.disabled = false;
+        el.classList.remove("is-filled", "is-success");
+      });
+      syncDigitsState();
+      setStatus("Válido por 10 minutos.", "info");
       startCooldown(res.cooldownSeconds || 45);
+      setTimeout(() => digitInputs[0]?.focus(), 80);
     } catch (err) {
       setStatus(err?.message || "Não foi possível enviar o código.", "error");
-      sendBtn.disabled = false;
-      sendBtn.textContent = "Enviar código";
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.classList.remove("is-loading");
+        const lbl = sendBtn.querySelector(".doc-otp-btn-label");
+        if (lbl) lbl.textContent = channel === "email" ? "Enviar código por E-mail" : "Enviar código no WhatsApp";
+      }
+      if (isResend && resendBtn) {
+        resendBtn.disabled = false;
+        resendBtn.textContent = "Reenviar código";
+      }
+    } finally {
+      requesting = false;
     }
-  });
+  };
 
-  codeInput?.addEventListener("input", () => {
-    codeInput.value = String(codeInput.value || "").replace(/\D/g, "").slice(0, 6);
-  });
-
-  verifyBtn?.addEventListener("click", async () => {
-    if (otpState.verified) return;
-    const code = String(codeInput?.value || "").replace(/\D/g, "");
+  const handleVerifyOtp = async () => {
+    if (otpState.verified || verifying) return;
+    const code = syncDigitsState();
     if (code.length !== 6) {
       setStatus("Digite os 6 dígitos recebidos.", "error");
-      codeInput?.focus();
+      const firstEmpty = digitInputs.find((el) => !el.value) || digitInputs[0];
+      firstEmpty?.focus();
       return;
     }
     if (!otpState.otpId) {
       setStatus("Solicite o envio de um código primeiro.", "error");
       return;
     }
-    verifyBtn.disabled = true;
-    verifyBtn.textContent = "Validando...";
+
+    verifying = true;
+    clearErrorState();
+    if (verifyBtn) {
+      verifyBtn.disabled = true;
+      verifyBtn.classList.add("is-loading");
+      const lbl = verifyBtn.querySelector(".doc-otp-verify-label");
+      if (lbl) lbl.textContent = "Validando código...";
+    }
+    digitInputs.forEach((el) => { el.disabled = true; });
+    setStatus("", "neutral");
+
     try {
       const res = await requestWorker(
         "/documents/otp/verify",
@@ -1863,31 +2077,146 @@ function bindOtpWidget({
       otpState.verifiedAt = res.verifiedAt;
       otpState.serverIp = res.serverIp || "";
       otpState.events = Array.isArray(res.events) ? res.events : [];
-      stopTimer();
+      if (cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+
+      // Fase 1 da animação: onda verde sequencial nas 6 caixas
+      digitsWrap?.classList.add("is-success");
+      digitInputs.forEach((el, idx) => {
+        el.style.setProperty("--digit-delay", `${idx * 45}ms`);
+        el.classList.add("is-success");
+      });
+      if (verifyBtn) {
+        verifyBtn.classList.remove("is-loading");
+        verifyBtn.classList.add("is-confirmed");
+        const lbl = verifyBtn.querySelector(".doc-otp-verify-label");
+        if (lbl) lbl.textContent = "Código confirmado";
+      }
       if (badge) {
-        badge.textContent = "Validado";
-        badge.classList.remove("pending");
+        badge.textContent = "Verificado";
+        badge.classList.remove("pending", "sent");
         badge.classList.add("verified");
       }
-      if (sendBtn) {
-        sendBtn.disabled = true;
-        sendBtn.textContent = "Validado";
+
+      // Fase 2: transição suave para o card animado de identidade verificada
+      const timeLabel = formatDate(res.verifiedAt);
+      if (successMeta) {
+        successMeta.textContent = `Validado via ${res.channelLabel} (${res.destinationMasked}) · ${timeLabel}`;
       }
-      if (channelSelect) channelSelect.disabled = true;
-      if (codeInput) codeInput.disabled = true;
-      verifyBtn.disabled = true;
-      verifyBtn.textContent = "Confirmado";
-      setStatus(
-        `Identidade confirmada via ${res.channelLabel} (${res.destinationMasked}) às ${formatDate(res.verifiedAt)}.`,
-        "success",
-      );
+      successMorphTimer = setTimeout(() => {
+        if (section) section.dataset.otpState = "verified";
+        verifyRow?.classList.add("hidden");
+        requestPane?.classList.add("hidden");
+        successCard?.classList.remove("hidden");
+        setStatus("", "success");
+      }, 480);
+
       onVerified?.(otpState);
     } catch (err) {
+      verifying = false;
+      digitInputs.forEach((el) => { el.disabled = false; });
+      if (verifyBtn) {
+        verifyBtn.classList.remove("is-loading");
+        const lbl = verifyBtn.querySelector(".doc-otp-verify-label");
+        if (lbl) lbl.textContent = "Confirmar código";
+      }
       setStatus(err?.message || "Código incorreto. Verifique e tente novamente.", "error");
-      verifyBtn.disabled = false;
-      verifyBtn.textContent = "Validar código";
+      triggerErrorShake();
     }
+  };
+
+  // Interação fluida das 6 caixas individuais (digitar, colar, iOS autofill, Backspace, setas)
+  const fillFromString = (startIdx, rawText) => {
+    const digits = String(rawText || "").replace(/\D/g, "").slice(0, 6);
+    if (!digits) return;
+    clearErrorState();
+    const offset = digits.length >= 6 ? 0 : startIdx;
+    for (let i = 0; i < digits.length && offset + i < digitInputs.length; i++) {
+      digitInputs[offset + i].value = digits[i];
+    }
+    const combined = syncDigitsState();
+    const nextIdx = Math.min(digitInputs.length - 1, offset + digits.length);
+    if (combined.length === 6) {
+      digitInputs[5]?.blur();
+      if (autoVerifyTimer) clearTimeout(autoVerifyTimer);
+      autoVerifyTimer = setTimeout(() => {
+        void handleVerifyOtp();
+      }, 150);
+    } else {
+      digitInputs[nextIdx]?.focus();
+    }
+  };
+
+  digitInputs.forEach((input, idx) => {
+    input.addEventListener("input", (e) => {
+      if (otpState.verified || verifying) return;
+      const val = String(e.target.value || "").replace(/\D/g, "");
+      clearErrorState();
+      if (!val) {
+        e.target.value = "";
+        syncDigitsState();
+        return;
+      }
+      if (val.length > 1) {
+        fillFromString(idx, val);
+        return;
+      }
+      e.target.value = val;
+      const combined = syncDigitsState();
+      if (idx < digitInputs.length - 1) {
+        digitInputs[idx + 1]?.focus();
+      } else if (combined.length === 6) {
+        input.blur();
+        if (autoVerifyTimer) clearTimeout(autoVerifyTimer);
+        autoVerifyTimer = setTimeout(() => {
+          void handleVerifyOtp();
+        }, 150);
+      }
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (otpState.verified || verifying) return;
+      if (e.key === "Backspace") {
+        clearErrorState();
+        if (!input.value && idx > 0) {
+          e.preventDefault();
+          digitInputs[idx - 1].value = "";
+          digitInputs[idx - 1].focus();
+          syncDigitsState();
+        }
+      } else if (e.key === "ArrowLeft" && idx > 0) {
+        e.preventDefault();
+        digitInputs[idx - 1].focus();
+      } else if (e.key === "ArrowRight" && idx < digitInputs.length - 1) {
+        e.preventDefault();
+        digitInputs[idx + 1].focus();
+      } else if (e.key === "Enter" && getCombinedCode().length === 6) {
+        e.preventDefault();
+        void handleVerifyOtp();
+      }
+    });
+
+    input.addEventListener("paste", (e) => {
+      if (otpState.verified || verifying) return;
+      const pasted = e.clipboardData?.getData("text") || "";
+      if (pasted) {
+        e.preventDefault();
+        fillFromString(idx, pasted);
+      }
+    });
+
+    input.addEventListener("focus", () => {
+      input.select?.();
+    });
   });
+
+  sendBtn?.addEventListener("click", () => void handleRequestOtp(false));
+  resendBtn?.addEventListener("click", () => void handleRequestOtp(true));
+  verifyBtn?.addEventListener("click", () => void handleVerifyOtp());
+
+  setStatus("", "neutral");
 
   return {
     state: otpState,
@@ -1996,19 +2325,23 @@ export async function openElectronicAcceptanceTermModal({
       ${buildOtpSectionHtml(channels, "termOtp")}
 
       <div class="doc-signature-box" style="margin-top:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong style="font-size:13px; color:#1e293b;">Desenhe sua Rubrica para formalizar o Termo:</strong>
-          <div style="display:flex; align-items:center; gap:6px;">
-            <button id="termRotateCanvasBtn" class="btn btn-secondary btn-sm" type="button" style="border-radius:10px; font-weight:600; font-size:12px; padding:6px 12px; min-height:36px;">
-              Virar para Assinar
+        <div class="doc-sig-header">
+          <div class="doc-sig-header-title">
+            <strong>Sua Rubrica</strong>
+            <span>Formalize o aceite desenhando abaixo</span>
+          </div>
+          <div class="doc-sig-header-actions">
+            <button id="termRotateCanvasBtn" class="doc-sig-pill-btn" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="m14 2 3 3-3 3"/><path d="M5 2h9"/></svg>
+              <span>Virar para Assinar</span>
             </button>
-            <button id="termClearCanvasBtn" class="btn btn-ghost btn-sm" type="button">Limpar</button>
+            <button id="termClearCanvasBtn" class="doc-sig-clear-btn" type="button">Limpar</button>
           </div>
         </div>
         <div class="doc-canvas-wrap">
           <canvas id="termSignCanvas"></canvas>
           <div class="doc-canvas-baseline">
-            <span>Rubrica do Titular</span>
+            <span>Sua rubrica</span>
             <span>Termo v${esc(ELECTRONIC_SIGNATURE_TERM_VERSION)}</span>
           </div>
         </div>
@@ -2307,21 +2640,24 @@ export async function openSignDialog(docId) {
       </div>
 
       <div id="docSignatureSection" class="doc-signature-box disabled">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong style="font-size:13px; color:#1e293b;">Desenhe sua Rubrica no quadro abaixo:</strong>
-          <div style="display:flex; align-items:center; gap:6px;">
-            <button id="docRotateCanvasBtn" class="btn btn-secondary btn-sm" type="button" title="Girar tela para assinar com mais espaço na horizontal" style="border-radius:10px; font-weight:600; font-size:12px; padding:6px 12px; min-height:36px; display:inline-flex; align-items:center; gap:6px; color:#4338ca; background:#eef2ff; border:1px solid #c7d2fe;">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="m14 2 3 3-3 3"/><path d="M5 2h9"/></svg>
+        <div class="doc-sig-header">
+          <div class="doc-sig-header-title">
+            <strong>Sua Rubrica</strong>
+            <span>Desenhe abaixo com o dedo ou mouse</span>
+          </div>
+          <div class="doc-sig-header-actions">
+            <button id="docRotateCanvasBtn" class="doc-sig-pill-btn" type="button" title="Girar tela para assinar com mais espaço na horizontal">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="m14 2 3 3-3 3"/><path d="M5 2h9"/></svg>
               <span>Virar para Assinar</span>
             </button>
-            <button id="docClearCanvasBtn" class="btn btn-ghost btn-sm" type="button">Limpar</button>
+            <button id="docClearCanvasBtn" class="doc-sig-clear-btn" type="button">Limpar</button>
           </div>
         </div>
 
         <div class="doc-canvas-wrap">
           <canvas id="docSignCanvas"></canvas>
           <div class="doc-canvas-baseline">
-            <span>Rubrica Manuscreve</span>
+            <span>Sua rubrica</span>
             <span>Assinatura Digital</span>
           </div>
         </div>
@@ -2330,12 +2666,15 @@ export async function openSignDialog(docId) {
 
         <label class="doc-legal-declaration">
           <input type="checkbox" id="docAffirmationCheck" />
-          <span>Declaro sob as penas da lei que li atentamente a integralidade deste documento, concordo com seus termos e manifesto minha vontade expressa e irrevogável de assinar eletronicamente (MP nº 2.200-2/2001, art. 10, §2º).</span>
+          <span>Li integralmente este documento, concordo com seus termos e confirmo minha assinatura eletrônica (MP nº 2.200-2/2001, art. 10, §2º).</span>
         </label>
 
-        <div style="background:#f8fafc; border-radius:10px; padding:10px; font-size:11.5px; color:#64748b; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <span>IP: <strong id="docSignIp">${esc(ip)}</strong></span>
-          <span>Segurança: <strong>OTP + SHA-256 + Trilha + PAdES</strong></span>
+        <div class="doc-sign-security-strip">
+          <span class="doc-sign-security-item">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>OTP · SHA-256 · Trilha · PAdES</span>
+          </span>
+          <span class="doc-sign-security-ip">IP <strong id="docSignIp">${esc(ip)}</strong></span>
         </div>
       </div>
     </div>
